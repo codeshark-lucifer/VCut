@@ -39,8 +39,20 @@ FitRect fitRect(int srcW, int srcH, int dstW, int dstH) {
     return r;
 }
 
-FitRect transformedRect(int srcW, int srcH, int dstW, int dstH, float scale, float posX, float posY) {
-    FitRect base = fitRect(srcW, srcH, dstW, dstH);
+FitRect fillRect(int srcW, int srcH, int dstW, int dstH) {
+    FitRect r;
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return r;
+    const double scale = std::max(double(dstW) / srcW, double(dstH) / srcH);
+    r.w = std::max(dstW, int(std::lround(srcW * scale)));
+    r.h = std::max(dstH, int(std::lround(srcH * scale)));
+    r.x = (dstW - r.w) / 2;
+    r.y = (dstH - r.h) / 2;
+    return r;
+}
+
+FitRect transformedRect(int srcW, int srcH, int dstW, int dstH, float scale, float posX, float posY,
+                        bool fill) {
+    FitRect base = fill ? fillRect(srcW, srcH, dstW, dstH) : fitRect(srcW, srcH, dstW, dstH);
     if (base.w <= 0 || base.h <= 0) return base;
     const double s = std::clamp(static_cast<double>(scale), 0.1, 4.0);
     FitRect r;
@@ -64,8 +76,8 @@ void FrameBlitter::blit(const AVFrame* f, int W, int H, std::uint8_t* rgba,
     if (f->sample_aspect_ratio.num > 0 && f->sample_aspect_ratio.den > 0)
         displayW = int(std::lround(double(f->width) * f->sample_aspect_ratio.num /
                                    f->sample_aspect_ratio.den));
-    const FitRect r =
-        transformedRect(displayW, f->height, W, H, params.scale, params.posX, params.posY);
+    const FitRect r = transformedRect(displayW, f->height, W, H, params.scale, params.posX,
+                                      params.posY, params.fill);
     if (r.w <= 0 || r.h <= 0) return;
 
     const int wipeX0 = std::clamp(static_cast<int>(std::floor(params.wipeMinX * W)), 0, W);
@@ -131,7 +143,9 @@ void FrameBlitter::blit(const AVFrame* f, int W, int H, std::uint8_t* rgba,
 
     for (int y = dstY0; y < dstY1; ++y) {
         const int srcY = sampleOnFly
-                             ? std::clamp(((y - r.y) * bufH) / std::max(1, r.h), 0, bufH - 1)
+                             ? std::clamp(static_cast<int>((static_cast<std::int64_t>(y - r.y) * bufH) /
+                                                           std::max(1, r.h)),
+                                          0, bufH - 1)
                              : (y - r.y);
         const uint8_t* srcRow = tmp_.data() + std::size_t(srcY) * bufW * 4;
         uint8_t* d = rgba + (std::size_t(y) * W + dstX0) * 4;
@@ -140,7 +154,9 @@ void FrameBlitter::blit(const AVFrame* f, int W, int H, std::uint8_t* rgba,
 
         for (int x = dstX0; x < dstX1; ++x, d += 4) {
             const int srcX = sampleOnFly
-                                 ? std::clamp(((x - r.x) * bufW) / std::max(1, r.w), 0, bufW - 1)
+                                 ? std::clamp(static_cast<int>((static_cast<std::int64_t>(x - r.x) * bufW) /
+                                                               std::max(1, r.w)),
+                                              0, bufW - 1)
                                  : (x - r.x);
             const uint8_t* s = srcRow + std::size_t(srcX) * 4;
 

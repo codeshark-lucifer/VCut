@@ -39,10 +39,27 @@ int addTextClip(Project& p, int trackId, Time start,
                 const std::string& text = "Sample Text",
                 Time duration = kDefaultTextDuration);
 
+// Adds a vector shape overlay clip onto `trackId` (or uppermost free Video track when trackId == 0).
+int addShapeClip(Project& p, int trackId, Time start, ShapeKind kind = ShapeKind::Rectangle,
+                 Time duration = kDefaultTextDuration);
+
 // Imports a SubRip (.srt) file onto a new top Video overlay track; returns count created.
 int importSrtSubtitles(Project& p, const std::string& path, std::string* error = nullptr);
 
+// Caption helpers for Auto Transcription & SRT export.
+void applyCaptionPreset(TextOverlay& text, CaptionStylePreset preset);
+std::vector<CaptionSegment> splitCaptionSegments(const std::vector<CaptionSegment>& raw,
+                                                 int maxCharsPerCaption);
+int applyCaptionSegments(Project& p, const std::vector<CaptionSegment>& segments,
+                         const CaptionApplyOptions& opts = {});
+std::string formatSrtTime(Time t);
+bool exportCaptionsToSrt(const std::vector<CaptionSegment>& segments, const std::string& path,
+                         std::string* error = nullptr);
+
 bool moveClip(Project& p, int clipId, int newTrackId, Time newStart);
+// Move multiple selected clips together preserving relative time & track offsets.
+bool moveClips(Project& p, const std::vector<int>& clipIds, int primaryClipId,
+               int dstPrimaryTrackId, Time newPrimaryStart);
 // Move the left edge (end stays fixed). Clamped to source bounds and neighbours.
 bool trimLeft(Project& p, int clipId, Time newStart);
 // Move the right edge (start stays fixed).
@@ -54,26 +71,39 @@ bool setClipSpeed(Project& p, int clipId, float newSpeed);
 int splitClip(Project& p, int clipId, Time t);
 // Split the preferred clip if it is under t, otherwise every clip under t.
 std::vector<int> splitAt(Project& p, Time t, int preferredClipId = 0);
+// Split any selected clips currently under t (fallback to splitAt when none qualify).
+std::vector<int> splitSelectedAt(Project& p, Time t, const std::vector<int>& selectedIds,
+                                 int preferredClipId = 0);
 
 // Extracts the audio of a video clip into a separate clip on an Audio track and mutes the video
 // clip's embedded audio. Returns the new audio clip id, or 0 on failure.
 int extractAudio(Project& p, int videoClipId);
 
-// Duplicate / Paste clip on the same or matching track, returning new clip id or 0.
+// Duplicate / Paste single or multiple clips preserving relative timing.
 int duplicateClip(Project& p, int clipId);
+std::vector<int> duplicateClips(Project& p, const std::vector<int>& clipIds);
 int pasteClip(Project& p, const Clip& srcClip, int preferredTrackId, Time targetStart);
+std::vector<int> pasteClips(Project& p, const std::vector<Clip>& srcClips,
+                            const std::vector<int>& preferredTrackIds, Time targetStart);
 
 bool deleteClip(Project& p, int clipId);
-// Delete clip and shift subsequent clips on that track left to close the gap.
+int deleteClips(Project& p, const std::vector<int>& clipIds);
+// Delete clip(s) and shift subsequent clips on affected tracks left to close gaps.
 bool rippleDeleteClip(Project& p, int clipId);
+int rippleDeleteClips(Project& p, const std::vector<int>& clipIds);
 
 // Snap t to clip edges / playhead / 0 if within threshold.
 Time snapTime(const Project& p, Time t, Time threshold, Time playhead, int ignoreClipId,
               bool* snapped = nullptr);
+Time snapTimeIgnoring(const Project& p, Time t, Time threshold, Time playhead,
+                      const std::vector<int>& ignoreClipIds, bool* snapped = nullptr);
 
 // Snap a moving clip of length `clipDuration` by either its start or end edge.
 Time snapClipMove(const Project& p, Time desiredStart, Time clipDuration, Time threshold,
                   Time playhead, int ignoreClipId, Time* outSnapLine = nullptr);
+Time snapClipMoveIgnoring(const Project& p, Time desiredStart, Time clipDuration, Time threshold,
+                          Time playhead, const std::vector<int>& ignoreClipIds,
+                          Time* outSnapLine = nullptr);
 
 int addTrack(Project& p, TrackKind kind);
 bool removeTrack(Project& p, int trackId);  // keeps at least one track of each kind

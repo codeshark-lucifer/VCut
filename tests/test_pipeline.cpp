@@ -11,6 +11,7 @@
 #include "export/Exporter.hpp"
 #include "media/FrameBlit.hpp"
 #include "media/MediaProbe.hpp"
+#include "media/Transcriber.hpp"
 #include "media/Waveform.hpp"
 
 using namespace vcut;
@@ -185,6 +186,223 @@ int main(int argc, char* argv[]) {
     VCUT_CHECK(out4kAsset->width == 3840 && out4kAsset->height == 2160);
     std::filesystem::remove(out4kPath);
 
-    std::printf("4K UHD (3840x2160) export test passed! Encoder=%s\n", usedEnc4k.c_str());
+    // Verify Khmer HarfBuzz text shaping + style effects + SDF vector Shapes on clean canvas
+    {
+        Project fxProj = Project::createDefault();
+        fxProj.settings.width = 1920;
+        fxProj.settings.height = 1080;
+
+        const int shpId = ops::addShapeClip(fxProj, 0, 0, ShapeKind::Rectangle, 2 * kSecond);
+        VCUT_CHECK(shpId != 0);
+        if (auto r = ops::findClip(fxProj, shpId)) {
+            r.clip->shape.width = 400.0f;
+            r.clip->shape.height = 200.0f;
+            r.clip->shape.cornerRadius = 0.0f;
+            r.clip->shape.fillColor[0] = 1.0f;
+            r.clip->shape.fillColor[1] = 0.0f;
+            r.clip->shape.fillColor[2] = 0.0f;
+            r.clip->shape.fillOpacity = 1.0f;
+            r.clip->shape.borderColor[0] = 0.0f;
+            r.clip->shape.borderColor[1] = 1.0f;
+            r.clip->shape.borderColor[2] = 0.0f;
+            r.clip->shape.borderWidth = 16.0f;
+            r.clip->shape.borderOpacity = 1.0f;
+        }
+
+        std::vector<std::uint8_t> fxFrame;
+        Compositor fxComp;
+        fxComp.render(fxProj, kSecond / 2, 1920, 1080, fxFrame);
+        // Center pixel (960, 540) should be red fill
+        const std::size_t centerOff = (540ULL * 1920 + 960) * 4;
+        VCUT_CHECK(fxFrame[centerOff] > 230 && fxFrame[centerOff + 1] < 20);
+        // Top edge pixel (960, 440) should be green border
+        const std::size_t borderOff = (440ULL * 1920 + 960) * 4;
+        VCUT_CHECK(fxFrame[borderOff + 1] > 230 && fxFrame[borderOff] < 20);
+
+        // Also test Circle, Triangle, Star, Arrow + Khmer HarfBuzz text with outline & glow
+        for (ShapeKind sk : {ShapeKind::Circle, ShapeKind::Triangle, ShapeKind::Star, ShapeKind::Arrow}) {
+            if (auto r = ops::findClip(fxProj, shpId)) r.clip->shape.kind = sk;
+            fxComp.render(fxProj, kSecond / 2, 640, 360, fxFrame);
+            VCUT_CHECK(fxFrame.size() == 640 * 360 * 4);
+        }
+
+        VCUT_CHECK(ops::deleteClip(fxProj, shpId));
+        const int khId =
+            ops::addTextClip(fxProj, 0, 0, "សួស្តីកម្ពុជា VCut", 2 * kSecond);
+        VCUT_CHECK(khId != 0);
+        if (auto r = ops::findClip(fxProj, khId)) {
+            r.clip->text.fontSize = 96;
+            r.clip->text.color[0] = 1.0f;
+            r.clip->text.color[1] = 1.0f;
+            r.clip->text.color[2] = 1.0f;
+            r.clip->text.outlineColor[0] = 0.0f;
+            r.clip->text.outlineColor[1] = 0.5f;
+            r.clip->text.outlineColor[2] = 1.0f;
+            r.clip->text.outlineWidth = 4.0f;
+            r.clip->text.glowAmount = 0.75f;
+            r.clip->text.bgBorderWidth = 3.0f;
+        }
+        fxComp.render(fxProj, kSecond / 2, 1280, 720, fxFrame);
+        std::size_t litPixels = 0;
+        for (std::size_t i = 0; i < fxFrame.size(); i += 4) {
+            if (fxFrame[i] > 180 && fxFrame[i + 1] > 180 && fxFrame[i + 2] > 180) ++litPixels;
+        }
+        VCUT_CHECK(litPixels > 500);
+        const Clip* kc = ops::findClip(fxProj, khId).clip;
+        VCUT_CHECK(kc != nullptr);
+        const FitRect kBox = fxComp.clipScreenBox(fxProj, *kc, 1280, 720);
+        VCUT_CHECK(kBox.w > 100 && kBox.h > 40);
+
+        // Also test TextRenderer::renderUiText straight-alpha UI rendering & HarfBuzz caret layout for Khmer
+        TextRenderer uiTr;
+        std::vector<std::uint8_t> uiRgba;
+        int uiW = 0, uiH = 0;
+        TextRenderer::ShapedUiText uiLayout;
+        VCUT_CHECK(uiTr.renderUiText("សុវណ្ណ 2026", TextFontStyle::Auto, 28, 0, 255, 255, 255,
+                                     uiRgba, uiW, uiH, &uiLayout));
+        VCUT_CHECK(uiW > 40 && uiH > 20);
+        VCUT_CHECK(uiLayout.lines.size() == 1);
+        const auto& uiLine = uiLayout.lines[0];
+        VCUT_CHECK(uiLine.byteStart == 0 && uiLine.byteEnd == std::string("សុវណ្ណ 2026").size());
+        VCUT_CHECK(uiLine.stops.size() >= 2 && uiLine.stops.size() < 11);
+        VCUT_CHECK(uiLine.stops.front().byteOffset == 0);
+        VCUT_CHECK(uiLine.stops.back().byteOffset == uiLine.byteEnd);
+        for (std::size_t si = 1; si < uiLine.stops.size(); ++si) {
+            VCUT_CHECK(uiLine.stops[si].byteOffset > uiLine.stops[si - 1].byteOffset);
+            VCUT_CHECK(uiLine.stops[si].x >= uiLine.stops[si - 1].x);
+        }
+        std::size_t uiAlphaPx = 0;
+        for (std::size_t i = 3; i < uiRgba.size(); i += 4) {
+            if (uiRgba[i] > 128) ++uiAlphaPx;
+        }
+        VCUT_CHECK(uiAlphaPx > 50);
+
+        TextRenderer::ShapedUiText mlLayout;
+        std::vector<std::uint8_t> mlRgba;
+        int mlW = 0, mlH = 0;
+        VCUT_CHECK(uiTr.renderUiText("សុវណ្ណ\nABC", TextFontStyle::Auto, 28, 0, 255, 255, 255,
+                                     mlRgba, mlW, mlH, &mlLayout));
+        VCUT_CHECK(mlLayout.lines.size() == 2);
+        VCUT_CHECK(mlLayout.lines[0].byteStart == 0);
+        VCUT_CHECK(mlLayout.lines[1].byteStart == mlLayout.lines[0].byteEnd + 1);
+        VCUT_CHECK(mlLayout.lines[1].yTop > mlLayout.lines[0].yTop);
+
+        TextRenderer::ShapedUiText emptyUiLayout;
+        VCUT_CHECK(!uiTr.renderUiText("", TextFontStyle::Auto, 28, 0, 255, 255, 255, uiRgba, uiW,
+                                      uiH, &emptyUiLayout));
+        VCUT_CHECK(emptyUiLayout.lines.size() == 1 &&
+                   emptyUiLayout.lines[0].stops.size() == 1 &&
+                   emptyUiLayout.lines[0].stops[0].byteOffset == 0);
+    }
+
+    // Auto Captions: verify Whisper runtime linkage, model catalog, and 16 kHz mono extraction
+    {
+        VCUT_CHECK(whisperModelCatalog().size() >= 5);
+        VCUT_CHECK(!whisperRuntimeInfo().empty());
+
+        // Short 0.25s clip in `proj` extracts non-silent audio and pads to >= 1s (16,000 samples)
+        std::vector<float> shortPcm;
+        Time shortOrigin = -1;
+        std::string audioErr;
+        VCUT_CHECK(extractProjectAudio16kMono(proj, 0, shortOrigin, shortPcm, nullptr, nullptr,
+                                              &audioErr));
+        VCUT_CHECK(shortOrigin == 0 && shortPcm.size() >= 16000);
+
+        // Build a 2s clip shifted to start = 1s to test both timeline mix and single-clip isolation
+        Project capProj = Project::createDefault();
+        capProj.assets.push_back(a);
+        const int capCid = ops::appendClip(capProj, a.id);
+        VCUT_CHECK(ops::trimRight(capProj, capCid, 2 * kSecond));
+        const Track* capTrack = nullptr;
+        VCUT_CHECK(ops::findClip(capProj, capCid, &capTrack) != nullptr);
+        VCUT_CHECK(ops::moveClip(capProj, capCid, capTrack->id, 1 * kSecond));
+
+        std::vector<float> mixPcm;
+        Time mixOrigin = -1;
+        VCUT_CHECK(extractProjectAudio16kMono(capProj, 0, mixOrigin, mixPcm, nullptr, nullptr,
+                                              &audioErr));
+        VCUT_CHECK(mixOrigin == 0 && mixPcm.size() >= 45000);  // [0..3s)
+
+        std::vector<float> clipPcm;
+        Time clipOrigin = -1;
+        VCUT_CHECK(extractProjectAudio16kMono(capProj, capCid, clipOrigin, clipPcm, nullptr,
+                                              nullptr, &audioErr));
+        VCUT_CHECK(clipOrigin == 1 * kSecond && clipPcm.size() >= 30000);  // [1s..3s) = 2s
+
+        // Verify Compositor::renderOverlayPreview works over backdrop and video frame
+        TextOverlay capPreview;
+        ops::applyCaptionPreset(capPreview, CaptionStylePreset::CapCutPop);
+        capPreview.content = "Preview សួស្តី";
+        std::vector<std::uint8_t> capBackdropRgba;
+        comp.renderOverlayPreview(capProj, 2 * kSecond, capPreview, 0.34f, 320, 180, false,
+                                  capBackdropRgba);
+        VCUT_CHECK(capBackdropRgba.size() == 320 * 180 * 4);
+        std::vector<std::uint8_t> capVideoRgba;
+        comp.renderOverlayPreview(capProj, 2 * kSecond, capPreview, 0.34f, 320, 180, true,
+                                  capVideoRgba);
+        VCUT_CHECK(capVideoRgba.size() == 320 * 180 * 4);
+        VCUT_CHECK(capBackdropRgba != capVideoRgba);
+
+        // Multi-Aspect Editor (9:16 Fill vs Fit + consistent overlay sizing) & Cross-Aspect Exports
+        Project vertProj = Project::createDefault();
+        vertProj.settings.width = 720;
+        vertProj.settings.height = 1280;
+        vertProj.assets.push_back(a);
+        const int vCid = ops::appendClip(vertProj, a.id);
+        VCUT_CHECK(ops::trimRight(vertProj, vCid, kSecond));
+        const int vShpId = ops::addShapeClip(vertProj, 0, 0, ShapeKind::Rectangle, kSecond);
+        VCUT_CHECK(vShpId != 0);
+        if (auto r = ops::findClip(vertProj, vShpId)) {
+            r.clip->shape.width = 400.0f;
+            r.clip->shape.height = 200.0f;
+        }
+        Compositor vertComp;
+        const Clip* vClipPtr = ops::findClip(vertProj, vCid).clip;
+        const Clip* vShpPtr = ops::findClip(vertProj, vShpId).clip;
+        VCUT_CHECK(vClipPtr && vShpPtr);
+        const FitRect fitBox = vertComp.clipScreenBox(vertProj, *vClipPtr, 720, 1280);
+        VCUT_CHECK(fitBox.w == 720 && fitBox.h < 500);
+        const FitRect shpBoxPortrait = vertComp.clipScreenBox(vertProj, *vShpPtr, 1080, 1920);
+        VCUT_CHECK(shpBoxPortrait.w == 400 && shpBoxPortrait.h == 200);
+
+        if (auto r = ops::findClip(vertProj, vCid)) r.clip->fitMode = ClipFitMode::Fill;
+        vClipPtr = ops::findClip(vertProj, vCid).clip;
+        const FitRect fillBox = vertComp.clipScreenBox(vertProj, *vClipPtr, 720, 1280);
+        VCUT_CHECK(fillBox.w >= 2200 && fillBox.h == 1280);
+        std::vector<std::uint8_t> vertRgba;
+        vertComp.render(vertProj, kSecond / 2, 720, 1280, vertRgba);
+        VCUT_CHECK(vertRgba.size() == 720 * 1280 * 4);
+
+        // Cross-aspect exports: 16:9 project -> 9:16 Fill/Crop & 1:1 Fit/Letterbox MP4
+        const std::string outVertPath = outPath + ".vert_9x16.mp4";
+        ExportOptions expVert;
+        expVert.outputPath = outVertPath;
+        expVert.width = 720;
+        expVert.height = 1280;
+        expVert.fps = 30;
+        expVert.encoder = EncoderBackend::Auto;
+        expVert.framing = ExportFraming::FillCanvas;
+        expVert.framingPanX = 0.25f;
+        VCUT_CHECK(exportProject(proj, expVert, &err));
+        auto vertOutInfo = probeMedia(outVertPath, &err);
+        VCUT_CHECK(vertOutInfo && vertOutInfo->width == 720 && vertOutInfo->height == 1280);
+        std::filesystem::remove(outVertPath);
+
+        const std::string outSqPath = outPath + ".square_1x1.mp4";
+        ExportOptions expSq;
+        expSq.outputPath = outSqPath;
+        expSq.width = 720;
+        expSq.height = 720;
+        expSq.fps = 30;
+        expSq.encoder = EncoderBackend::Auto;
+        expSq.framing = ExportFraming::FitCanvas;
+        VCUT_CHECK(exportProject(proj, expSq, &err));
+        auto sqOutInfo = probeMedia(outSqPath, &err);
+        VCUT_CHECK(sqOutInfo && sqOutInfo->width == 720 && sqOutInfo->height == 720);
+        std::filesystem::remove(outSqPath);
+    }
+
+    std::printf("4K UHD (3840x2160) & Auto Captions audio pipeline test passed! Encoder=%s\n",
+                usedEnc4k.c_str());
     return 0;
 }

@@ -55,9 +55,15 @@ FitRect Compositor::clipScreenBox(const Project& project, const Clip& c, int wid
             textRenderer_.measure(c.text, width, height, c.scale, c.posX, c.posY);
         return {box.x, box.y, box.w, box.h};
     }
+    if (c.isShape) {
+        const auto box =
+            shapeRenderer_.measure(c.shape, width, height, c.scale, c.posX, c.posY);
+        return {box.x, box.y, box.w, box.h};
+    }
     const MediaAsset* asset = project.findAsset(c.assetId);
     if (!asset || asset->width <= 0 || asset->height <= 0) return {};
-    return transformedRect(asset->width, asset->height, width, height, c.scale, c.posX, c.posY);
+    return transformedRect(asset->width, asset->height, width, height, c.scale, c.posX, c.posY,
+                           c.fitMode == ClipFitMode::Fill);
 }
 
 void Compositor::renderClipAt(const Project& project, const Clip& c, Time relTimeline, int width,
@@ -73,6 +79,11 @@ void Compositor::renderClipAt(const Project& project, const Clip& c, Time relTim
                              rgba.data(), wipeMinX, wipeMaxX);
         return;
     }
+    if (c.isShape) {
+        shapeRenderer_.render(c.shape, width, height, c.scale, c.posX, c.posY, effectiveOpacity,
+                              rgba.data(), wipeMinX, wipeMaxX);
+        return;
+    }
 
     const MediaAsset* asset = project.findAsset(c.assetId);
     if (!asset || !asset->hasVideo || asset->missing) return;
@@ -81,6 +92,7 @@ void Compositor::renderClipAt(const Project& project, const Clip& c, Time relTim
         const Time srcT = c.in + c.timelineToSourceOffset(relTimeline);
         if (const AVFrame* f = dec->frameAt(srcT)) {
             FrameBlitParams bp;
+            bp.fill = (c.fitMode == ClipFitMode::Fill);
             bp.opacity = effectiveOpacity;
             bp.scale = c.scale;
             bp.posX = c.posX;
@@ -101,6 +113,53 @@ void Compositor::renderClipAt(const Project& project, const Clip& c, Time relTim
             blitter_.blit(f, width, height, rgba.data(), bp);
         }
     }
+}
+
+void Compositor::renderOverlayPreview(const Project& project, Time t, const TextOverlay& overlay,
+                                      float posY, int width, int height, bool includeVideoFrame,
+                                      std::vector<std::uint8_t>& rgba) {
+    if (width <= 0 || height <= 0) return;
+
+    bool hasVideoAtT = false;
+    if (includeVideoFrame) {
+        for (const Track& tr : project.tracks) {
+            if (tr.kind != TrackKind::Video || tr.hidden) continue;
+            for (const Clip& c : tr.clips) {
+                if (c.contains(t)) {
+                    hasVideoAtT = true;
+                    break;
+                }
+            }
+            if (hasVideoAtT) break;
+        }
+    }
+
+    if (hasVideoAtT) {
+        render(project, t, width, height, rgba);
+    } else {
+        const std::size_t total = static_cast<std::size_t>(width) * height * 4;
+        rgba.resize(total);
+        for (int y = 0; y < height; ++y) {
+            const float fy = static_cast<float>(y) / static_cast<float>(std::max(1, height - 1));
+            for (int x = 0; x < width; ++x) {
+                const int checker = (((x / 16) + (y / 16)) & 1) ? 4 : 0;
+                const std::uint8_t r =
+                    static_cast<std::uint8_t>(std::clamp(26 + static_cast<int>(fy * 12) + checker, 0, 255));
+                const std::uint8_t g =
+                    static_cast<std::uint8_t>(std::clamp(30 + static_cast<int>(fy * 14) + checker, 0, 255));
+                const std::uint8_t b =
+                    static_cast<std::uint8_t>(std::clamp(40 + static_cast<int>(fy * 18) + checker, 0, 255));
+                const std::size_t idx = (static_cast<std::size_t>(y) * width + x) * 4;
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    textRenderer_.render(overlay, width, height, 1.0f, 0.0f, std::clamp(posY, -0.5f, 0.5f), 1.0f,
+                         rgba.data());
 }
 
 void Compositor::render(const Project& project, Time t, int width, int height,

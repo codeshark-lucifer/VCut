@@ -1,13 +1,16 @@
 #include "export/Exporter.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
 #include "engine/AudioMixer.hpp"
 #include "engine/Compositor.hpp"
 #include "media/FFmpeg.hpp"
+#include "media/FrameBlit.hpp"
 
 namespace vcut {
 
@@ -94,6 +97,53 @@ bool openVideoEncoderByName(const char* name, AVCodecID fallbackId, const AVForm
     return true;
 }
 
+void renderExportFrame(Compositor& compositor, const Project& project, Time t, int W, int H,
+                       const ExportOptions& opts, bool crossAspectFraming,
+                       std::vector<std::uint8_t>& rgba, std::vector<std::uint8_t>& scratchRgba) {
+    if (!crossAspectFraming || opts.framing == ExportFraming::ReflowLayers) {
+        compositor.render(project, t, W, H, rgba);
+        return;
+    }
+
+    const int projW = std::max(2, project.settings.width);
+    const int projH = std::max(2, project.settings.height);
+
+    if (opts.framing == ExportFraming::FillCanvas) {
+        const FitRect cover = fillRect(projW, projH, W, H);
+        compositor.render(project, t, cover.w, cover.h, scratchRgba);
+        const int maxOffX = std::max(0, cover.w - W);
+        const int maxOffY = std::max(0, cover.h - H);
+        const double panX =
+            0.5 + 0.5 * std::clamp(static_cast<double>(opts.framingPanX), -1.0, 1.0);
+        const double panY =
+            0.5 + 0.5 * std::clamp(static_cast<double>(opts.framingPanY), -1.0, 1.0);
+        const int cropX = std::clamp(static_cast<int>(std::lround(panX * maxOffX)), 0, maxOffX);
+        const int cropY = std::clamp(static_cast<int>(std::lround(panY * maxOffY)), 0, maxOffY);
+        rgba.resize(std::size_t(W) * H * 4);
+        for (int y = 0; y < H; ++y) {
+            std::memcpy(rgba.data() + std::size_t(y) * W * 4,
+                        scratchRgba.data() + (std::size_t(cropY + y) * cover.w + cropX) * 4,
+                        std::size_t(W) * 4);
+        }
+        return;
+    }
+
+    // ExportFraming::FitCanvas: composite at project aspect ratio & center with black letterbox
+    const FitRect fit = fitRect(projW, projH, W, H);
+    compositor.render(project, t, fit.w, fit.h, scratchRgba);
+    rgba.resize(std::size_t(W) * H * 4);
+    for (std::size_t i = 0; i < rgba.size(); i += 4) {
+        rgba[i] = 0;
+        rgba[i + 1] = 0;
+        rgba[i + 2] = 0;
+        rgba[i + 3] = 255;
+    }
+    for (int y = 0; y < fit.h; ++y) {
+        std::memcpy(rgba.data() + (std::size_t(fit.y + y) * W + fit.x) * 4,
+                    scratchRgba.data() + std::size_t(y) * fit.w * 4, std::size_t(fit.w) * 4);
+    }
+}
+
 }  // namespace
 
 bool exportProject(const Project& project, const ExportOptions& opts, std::string* error,
@@ -114,7 +164,9 @@ bool exportProject(const Project& project, const ExportOptions& opts, std::strin
     const int fps = std::clamp(opts.fps > 0 ? opts.fps : project.settings.fps, 1, 240);
     const int rate =
         std::max(8000, opts.sampleRate > 0 ? opts.sampleRate : project.settings.sampleRate);
-    const bool isHdOr4k = (W >= 1280 || H >= 720);
+    const bool isHdOr4k = (std::max(W, H) >= 1280 || std::min(W, H) >= 720);
+    const bool crossAspectFraming =
+        !sameAspectRatio(project.settings.width, project.settings.height, W, H);
 
     AVFormatContext* fmt = nullptr;
     int r = avformat_alloc_output_context2(&fmt, nullptr, "mp4", opts.outputPath.c_str());
@@ -252,6 +304,7 @@ bool exportProject(const Project& project, const ExportOptions& opts, std::strin
     Compositor compositor;
     AudioMixer mixer;
     std::vector<std::uint8_t> rgba;
+    std::vector<std::uint8_t> scratchRgba;
     std::vector<float> audioBuf(static_cast<std::size_t>(audioFrameSize) * 2);
 
     const int64_t totalVideoFrames = std::max<int64_t>(1, av_rescale(totalDur, fps, kSecond));
@@ -266,7 +319,8 @@ bool exportProject(const Project& project, const ExportOptions& opts, std::strin
         const Time aTime = av_rescale(aPts, kSecond, rate);
 
         if (vPts < totalVideoFrames && (aPts >= totalAudioSamples || vTime <= aTime)) {
-            compositor.render(project, vTime, W, H, rgba);
+            renderExportFrame(compositor, project, vTime, W, H, opts, crossAspectFraming, rgba,
+                              scratchRgba);
             av_frame_make_writable(vframe);
             const uint8_t* srcSlice[4] = {rgba.data(), nullptr, nullptr, nullptr};
             const int srcStride[4] = {W * 4, 0, 0, 0};

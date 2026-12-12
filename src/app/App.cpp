@@ -15,6 +15,7 @@
 #include "core/PathUtil.hpp"
 #include "core/TimelineOps.hpp"
 #include "io/ProjectSerializer.hpp"
+#include "io/SettingsSerializer.hpp"
 #include "media/FrameBlit.hpp"
 #include "media/MediaProbe.hpp"
 #include "ui/Widgets.hpp"
@@ -23,50 +24,164 @@ namespace vcut {
 
 namespace {
 
-constexpr int kPreviewRenderW = 1280;
-constexpr int kPreviewRenderH = 720;
+std::string resolveFontPath(UiFontFamily fam, bool bold, const std::string& customPath) {
+    auto existing = [](const std::string& p) -> std::string {
+        if (!p.empty() && std::filesystem::exists(pathFromUtf8(p))) return p;
+        return {};
+    };
+    if (fam == UiFontFamily::Custom) {
+        if (auto p = existing(customPath); !p.empty()) return p;
+    }
+    if (fam == UiFontFamily::ImGuiDefault) return {};
+
+#ifdef _WIN32
+    const char* winReg = "C:\\Windows\\Fonts\\segoeui.ttf";
+    const char* winBold = "C:\\Windows\\Fonts\\segoeuib.ttf";
+    switch (fam) {
+        case UiFontFamily::Calibri:
+            winReg = "C:\\Windows\\Fonts\\calibri.ttf";
+            winBold = "C:\\Windows\\Fonts\\calibrib.ttf";
+            break;
+        case UiFontFamily::Arial:
+            winReg = "C:\\Windows\\Fonts\\arial.ttf";
+            winBold = "C:\\Windows\\Fonts\\arialbd.ttf";
+            break;
+        case UiFontFamily::Verdana:
+            winReg = "C:\\Windows\\Fonts\\verdana.ttf";
+            winBold = "C:\\Windows\\Fonts\\verdanab.ttf";
+            break;
+        case UiFontFamily::Tahoma:
+            winReg = "C:\\Windows\\Fonts\\tahoma.ttf";
+            winBold = "C:\\Windows\\Fonts\\tahomabd.ttf";
+            break;
+        case UiFontFamily::Consolas:
+            winReg = "C:\\Windows\\Fonts\\consola.ttf";
+            winBold = "C:\\Windows\\Fonts\\consolab.ttf";
+            break;
+        case UiFontFamily::KhmerUI:
+            winReg = "C:\\Windows\\Fonts\\KhmerUI.ttf";
+            winBold = "C:\\Windows\\Fonts\\KhmerUIb.ttf";
+            break;
+        case UiFontFamily::SegoeUI:
+        case UiFontFamily::Custom:
+        case UiFontFamily::ImGuiDefault:
+            break;
+    }
+    if (bold) {
+        if (auto p = existing(winBold); !p.empty()) return p;
+    }
+    if (auto p = existing(winReg); !p.empty()) return p;
+    if (auto p = existing("C:\\Windows\\Fonts\\segoeui.ttf"); !p.empty()) return p;
+#else
+    const char* candidates[] = {
+        bold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+             : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        bold ? "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
+             : "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    };
+    for (const char* c : candidates) {
+        if (auto p = existing(c); !p.empty()) return p;
+    }
+#endif
+    return {};
+}
+
+bool fontNeedsAtlasRebuild(const UserSettings& a, const UserSettings& b) {
+    return a.uiRegularFont != b.uiRegularFont ||
+           a.customRegularFontPath != b.customRegularFontPath ||
+           a.uiBoldFont != b.uiBoldFont ||
+           a.customBoldFontPath != b.customBoldFontPath ||
+           a.mergeKhmerFallback != b.mergeKhmerFallback;
+}
 
 }  // namespace
 
 void App::applyTheme() {
-    ImGui::StyleColorsDark();
-    ImGuiStyle& s = ImGui::GetStyle();
-    s.WindowRounding = 7.0f;
-    s.ChildRounding = 6.0f;
-    s.FrameRounding = 6.0f;
-    s.PopupRounding = 7.0f;
-    s.ScrollbarRounding = 8.0f;
-    s.GrabRounding = 6.0f;
-    s.TabRounding = 6.0f;
-    s.WindowBorderSize = 1.0f;
-    s.FrameBorderSize = 1.0f;
-    s.FramePadding = ImVec2(9.0f, 5.0f);
-    s.ItemSpacing = ImVec2(8.0f, 6.0f);
+    ui::applyUserTheme(settings_, displayScale_);
+}
 
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.086f, 0.094f, 0.122f, 1.00f);
-    c[ImGuiCol_ChildBg] = ImVec4(0.067f, 0.075f, 0.098f, 1.00f);
-    c[ImGuiCol_PopupBg] = ImVec4(0.110f, 0.122f, 0.157f, 0.98f);
-    c[ImGuiCol_Border] = ImVec4(0.196f, 0.220f, 0.282f, 1.00f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.133f, 0.149f, 0.196f, 1.00f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.180f, 0.204f, 0.267f, 1.00f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.212f, 0.243f, 0.318f, 1.00f);
-    c[ImGuiCol_TitleBg] = ImVec4(0.059f, 0.067f, 0.086f, 1.00f);
-    c[ImGuiCol_TitleBgActive] = ImVec4(0.094f, 0.106f, 0.137f, 1.00f);
-    c[ImGuiCol_MenuBarBg] = ImVec4(0.067f, 0.075f, 0.098f, 1.00f);
-    c[ImGuiCol_Button] = ImVec4(0.145f, 0.165f, 0.216f, 1.00f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.200f, 0.231f, 0.302f, 1.00f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.000f, 0.670f, 0.725f, 1.00f);
-    c[ImGuiCol_Header] = ImVec4(0.000f, 0.680f, 0.740f, 0.35f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.000f, 0.750f, 0.810f, 0.55f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.000f, 0.800f, 0.855f, 0.80f);
-    c[ImGuiCol_Tab] = ImVec4(0.094f, 0.106f, 0.137f, 1.00f);
-    c[ImGuiCol_TabSelected] = ImVec4(0.153f, 0.176f, 0.231f, 1.00f);
-    c[ImGuiCol_TabHovered] = ImVec4(0.200f, 0.235f, 0.310f, 1.00f);
-    c[ImGuiCol_SliderGrab] = ImVec4(0.000f, 0.800f, 0.855f, 1.00f);
-    c[ImGuiCol_SliderGrabActive] = ImVec4(0.180f, 0.890f, 0.940f, 1.00f);
-    c[ImGuiCol_CheckMark] = ImVec4(0.000f, 0.820f, 0.875f, 1.00f);
-    c[ImGuiCol_PlotHistogram] = ImVec4(0.000f, 0.800f, 0.855f, 1.00f);
+void App::reloadFonts() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->ClearFonts();
+
+    auto loadWithSeaFallback = [&](UiFontFamily fam, bool bold, const std::string& customPath,
+                                   float basePx) -> ImFont* {
+        const std::string path = resolveFontPath(fam, bold, customPath);
+        ImFontConfig baseCfg;
+        baseCfg.SizePixels = basePx;
+        ImFont* f = nullptr;
+        if (!path.empty()) {
+            f = io.Fonts->AddFontFromFileTTF(path.c_str(), basePx, &baseCfg);
+        }
+        if (!f) {
+            f = io.Fonts->AddFontDefaultVector(&baseCfg);
+        }
+
+        if (settings_.mergeKhmerFallback) {
+            ImFontConfig mergeCfg;
+            mergeCfg.MergeMode = true;
+            const char* khmerPath =
+                bold && std::filesystem::exists("C:\\Windows\\Fonts\\KhmerUIb.ttf")
+                    ? "C:\\Windows\\Fonts\\KhmerUIb.ttf"
+                    : "C:\\Windows\\Fonts\\KhmerUI.ttf";
+            if (std::filesystem::exists(khmerPath) && path != khmerPath) {
+                io.Fonts->AddFontFromFileTTF(khmerPath, basePx, &mergeCfg);
+            }
+            const char* seaPath =
+                bold && std::filesystem::exists("C:\\Windows\\Fonts\\LEELAWDB.TTF")
+                    ? "C:\\Windows\\Fonts\\LEELAWDB.TTF"
+                    : "C:\\Windows\\Fonts\\LeelawUI.ttf";
+            if (std::filesystem::exists(seaPath) && path != seaPath) {
+                io.Fonts->AddFontFromFileTTF(seaPath, basePx, &mergeCfg);
+            }
+        }
+        return f;
+    };
+
+    ImFont* regFont = loadWithSeaFallback(settings_.uiRegularFont, false,
+                                          settings_.customRegularFontPath,
+                                          settings_.uiRegularFontSize);
+    ImFont* boldFont = loadWithSeaFallback(settings_.uiBoldFont, true,
+                                           settings_.customBoldFontPath,
+                                           settings_.uiBoldFontSize);
+    io.FontDefault = regFont;
+    ui::theme().boldFont = boldFont ? boldFont : regFont;
+    shapedText_.clear();
+}
+
+void App::applyExportDefaultsFromSettings() {
+    const int p = std::clamp(settings_.defaultExportPreset, 0, 7);
+    if (p == 5) {
+        exportDialog_.aspectPreset = 2;  // Legacy 9:16 Vertical
+        exportDialog_.resolutionPreset = 0;  // 4K 2160p
+    } else if (p >= 6) {
+        exportDialog_.aspectPreset = 0;  // Match Project
+        exportDialog_.resolutionPreset = 5;  // Native size
+    } else {
+        exportDialog_.aspectPreset = 0;  // Match Project aspect
+        exportDialog_.resolutionPreset = p;  // 4K / 1440p / 1080p / 720p / 480p
+    }
+    exportDialog_.fpsPreset = std::clamp(settings_.defaultExportFpsPreset, 0, 2);
+    exportDialog_.qualityPreset = std::clamp(settings_.defaultExportQualityPreset, 0, 2);
+    exportDialog_.encoderPreset = std::clamp(settings_.defaultExportEncoderPreset, 0, 4);
+    if (!settings_.defaultExportDir.empty()) {
+        std::string currentName = "output.mp4";
+        const std::filesystem::path cur(pathFromUtf8(exportDialog_.outputPath));
+        if (!cur.filename().empty()) currentName = pathToUtf8(cur.filename());
+        const std::string joined =
+            pathToUtf8(pathFromUtf8(settings_.defaultExportDir) / pathFromUtf8(currentName));
+        std::snprintf(exportDialog_.outputPath, sizeof exportDialog_.outputPath, "%s",
+                      joined.c_str());
+    }
+}
+
+Project App::makeConfiguredProject() const {
+    Project p = Project::createDefault();
+    p.settings.width = settings_.defaultProjectWidth;
+    p.settings.height = settings_.defaultProjectHeight;
+    p.settings.fps = settings_.defaultProjectFps;
+    return p;
 }
 
 void App::buildDefaultDockLayout(unsigned int dockspaceId) {
@@ -81,11 +196,11 @@ void App::buildDefaultDockLayout(unsigned int dockspaceId) {
 
     ImGuiID dockLeft = 0;
     ImGuiID dockCenterRight = 0;
-    ImGui::DockBuilderSplitNode(dockTop, ImGuiDir_Left, 0.27f, &dockLeft, &dockCenterRight);
+    ImGui::DockBuilderSplitNode(dockTop, ImGuiDir_Left, 0.24f, &dockLeft, &dockCenterRight);
 
     ImGuiID dockRight = 0;
     ImGuiID dockCenter = 0;
-    ImGui::DockBuilderSplitNode(dockCenterRight, ImGuiDir_Right, 0.26f, &dockRight, &dockCenter);
+    ImGui::DockBuilderSplitNode(dockCenterRight, ImGuiDir_Right, 0.31f, &dockRight, &dockCenter);
 
     ImGui::DockBuilderDockWindow("Media Bin", dockLeft);
     ImGui::DockBuilderDockWindow("Preview", dockCenter);
@@ -113,7 +228,7 @@ bool App::importFile(const std::string& path) {
         return true;
     });
     editor_.selectedAsset = newAssetId;
-    if (newClipId != 0) editor_.selectedClip = newClipId;
+    if (newClipId != 0) editor_.selectSingleClip(newClipId);
     statusMessage_ = "Imported " + asset.name;
     return true;
 }
@@ -149,6 +264,7 @@ bool App::openProjectFile(const std::string& path) {
 }
 
 bool App::saveProjectFile(const std::string& path) {
+    if (editor_.inGesture()) editor_.endGesture();
     std::string err;
     if (!saveProject(editor_.project(), path, &err)) {
         statusMessage_ = "Save failed: " + err;
@@ -158,6 +274,113 @@ bool App::saveProjectFile(const std::string& path) {
     editor_.markClean();
     statusMessage_ = "Saved " + path;
     return true;
+}
+
+void App::requestWithUnsavedCheck(PendingDiscardAction action, std::string openPath) {
+    if (!editor_.dirty()) {
+        pendingDiscardAction_ = action;
+        pendingDiscardPath_ = std::move(openPath);
+        executePendingDiscardAction();
+        return;
+    }
+    playback_.pause();
+    pendingDiscardAction_ = action;
+    pendingDiscardPath_ = std::move(openPath);
+    continueAfterSave_ = false;
+    unsavedPromptOpen_ = true;
+}
+
+void App::executePendingDiscardAction() {
+    const PendingDiscardAction act = pendingDiscardAction_;
+    std::string targetPath = std::move(pendingDiscardPath_);
+    pendingDiscardAction_ = PendingDiscardAction::None;
+    pendingDiscardPath_.clear();
+    continueAfterSave_ = false;
+
+    switch (act) {
+        case PendingDiscardAction::ExitApp:
+            quitRequested_ = true;
+            break;
+        case PendingDiscardAction::NewProject:
+            playback_.stop();
+            thumbs_.clear();
+            waveforms_.clear();
+            editor_.reset(makeConfiguredProject(), "");
+            statusMessage_ = "Created new project";
+            break;
+        case PendingDiscardAction::OpenProjectDialog:
+            showOpenProjectDialog();
+            break;
+        case PendingDiscardAction::OpenProjectPath:
+            if (!targetPath.empty()) openProjectFile(targetPath);
+            break;
+        case PendingDiscardAction::None:
+            break;
+    }
+}
+
+void App::drawUnsavedChangesDialog() {
+    if (unsavedPromptOpen_) {
+        ImGui::OpenPopup("Unsaved Changes");
+        unsavedPromptOpen_ = false;
+    }
+
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(390, 0), ImVec2(540, 260));
+
+    if (!ImGui::BeginPopupModal("Unsaved Changes", nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        return;
+    }
+
+    const std::string docName =
+        editor_.path().empty()
+            ? "Untitled.vcut"
+            : pathToUtf8(pathFromUtf8(editor_.path()).filename());
+
+    ui::PushBoldFont();
+    ImGui::Text("Save changes to \"%s\"?", docName.c_str());
+    ui::PopBoldFont();
+    ImGui::Spacing();
+
+    const char* nextDesc =
+        pendingDiscardAction_ == PendingDiscardAction::ExitApp ? "closing VCut"
+        : pendingDiscardAction_ == PendingDiscardAction::NewProject
+            ? "creating a new project"
+            : "opening another project";
+    ImGui::TextWrapped("Your project has unsaved changes. Would you like to save before %s?",
+                       nextDesc);
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+
+    if (ui::PrimaryButton("Save", ImVec2(110, 32))) {
+        if (!editor_.path().empty()) {
+            if (saveProjectFile(editor_.path())) {
+                ImGui::CloseCurrentPopup();
+                executePendingDiscardAction();
+            }
+        } else {
+            continueAfterSave_ = true;
+            showSaveProjectDialog();
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    ImGui::SameLine();
+    if (ui::Button("Don't Save", ImVec2(118, 32))) {
+        ImGui::CloseCurrentPopup();
+        executePendingDiscardAction();
+    }
+    ImGui::SameLine();
+    if (ui::Button("Cancel", ImVec2(96, 32)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        pendingDiscardAction_ = PendingDiscardAction::None;
+        pendingDiscardPath_.clear();
+        continueAfterSave_ = false;
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
 }
 
 void App::showImportDialog() {
@@ -215,8 +438,12 @@ void App::showSaveProjectDialog() {
     };
     SDL_ShowSaveFileDialog(
         [](void* userdata, const char* const* filelist, int /*filter*/) {
-            if (!filelist || !filelist[0]) return;
             auto* self = static_cast<App*>(userdata);
+            if (!filelist || !filelist[0]) {
+                std::lock_guard<std::mutex> lock(self->dialogMutex_);
+                self->pendingSaveCanceled_ = true;
+                return;
+            }
             std::string p = filelist[0];
             if (pathFromUtf8(p).extension().empty()) p += ".vcut";
             std::lock_guard<std::mutex> lock(self->dialogMutex_);
@@ -241,19 +468,100 @@ void App::showBrowseExportDialog() {
         this, window_, filters, 1, exportDialog_.outputPath);
 }
 
+void App::showBrowseUiFontDialog(bool isBold) {
+    static const SDL_DialogFileFilter filters[] = {
+        {"Font files (*.ttf, *.otf, *.ttc)", "ttf;otf;ttc"},
+        {"All files", "*"},
+    };
+    if (isBold) {
+        SDL_ShowOpenFileDialog(
+            [](void* userdata, const char* const* filelist, int /*filter*/) {
+                if (!filelist || !filelist[0]) return;
+                auto* self = static_cast<App*>(userdata);
+                std::lock_guard<std::mutex> lock(self->dialogMutex_);
+                self->pendingBoldFontPath_ = filelist[0];
+            },
+            this, window_, filters, 2, nullptr, false);
+    } else {
+        SDL_ShowOpenFileDialog(
+            [](void* userdata, const char* const* filelist, int /*filter*/) {
+                if (!filelist || !filelist[0]) return;
+                auto* self = static_cast<App*>(userdata);
+                std::lock_guard<std::mutex> lock(self->dialogMutex_);
+                self->pendingRegularFontPath_ = filelist[0];
+            },
+            this, window_, filters, 2, nullptr, false);
+    }
+}
+
+void App::showBrowseDefaultExportDirDialog() {
+    SDL_ShowOpenFolderDialog(
+        [](void* userdata, const char* const* filelist, int /*filter*/) {
+            if (!filelist || !filelist[0]) return;
+            auto* self = static_cast<App*>(userdata);
+            std::lock_guard<std::mutex> lock(self->dialogMutex_);
+            self->pendingDefaultExportDir_ = filelist[0];
+        },
+        this, window_, nullptr, false);
+}
+
+void App::showBrowseWhisperModelDialog() {
+    static const SDL_DialogFileFilter filters[] = {
+        {"Whisper GGML Model (*.bin)", "bin"},
+        {"All files", "*"},
+    };
+    SDL_ShowOpenFileDialog(
+        [](void* userdata, const char* const* filelist, int /*filter*/) {
+            if (!filelist || !filelist[0]) return;
+            auto* self = static_cast<App*>(userdata);
+            std::lock_guard<std::mutex> lock(self->dialogMutex_);
+            self->pendingWhisperModelPath_ = filelist[0];
+        },
+        this, window_, filters, 2, nullptr, false);
+}
+
+void App::showBrowseSaveSrtDialog() {
+    static const SDL_DialogFileFilter filters[] = {
+        {"SubRip Subtitles (*.srt)", "srt"},
+    };
+    SDL_ShowSaveFileDialog(
+        [](void* userdata, const char* const* filelist, int /*filter*/) {
+            if (!filelist || !filelist[0]) return;
+            auto* self = static_cast<App*>(userdata);
+            std::string p = filelist[0];
+            if (pathFromUtf8(p).extension().empty()) p += ".srt";
+            std::lock_guard<std::mutex> lock(self->dialogMutex_);
+            self->pendingSaveSrtPath_ = std::move(p);
+        },
+        this, window_, filters, 1, "captions.srt");
+}
+
 void App::processPendingDialogResults() {
     std::vector<std::string> imports;
     std::vector<std::string> subtitles;
     std::string openPath;
     std::string savePath;
+    bool saveCanceled = false;
     std::string exportPath;
+    std::string regFontPath;
+    std::string boldFontPath;
+    std::string exportDir;
+    std::string whisperModel;
+    std::string saveSrtPath;
     {
         std::lock_guard<std::mutex> lock(dialogMutex_);
         imports.swap(pendingImports_);
         subtitles.swap(pendingSubtitles_);
         openPath.swap(pendingOpenProject_);
         savePath.swap(pendingSaveProject_);
+        saveCanceled = pendingSaveCanceled_;
+        pendingSaveCanceled_ = false;
         exportPath.swap(pendingExportPath_);
+        regFontPath.swap(pendingRegularFontPath_);
+        boldFontPath.swap(pendingBoldFontPath_);
+        exportDir.swap(pendingDefaultExportDir_);
+        whisperModel.swap(pendingWhisperModelPath_);
+        saveSrtPath.swap(pendingSaveSrtPath_);
     }
     for (const auto& f : imports) {
         if (pathFromUtf8(f).extension() == ".srt")
@@ -263,10 +571,53 @@ void App::processPendingDialogResults() {
     }
     for (const auto& s : subtitles) importSubtitlesFile(s);
     if (!openPath.empty()) openProjectFile(openPath);
-    if (!savePath.empty()) saveProjectFile(savePath);
+    if (!savePath.empty()) {
+        if (saveProjectFile(savePath) && continueAfterSave_) {
+            executePendingDiscardAction();
+        } else if (continueAfterSave_) {
+            continueAfterSave_ = false;
+        }
+    }
+    if (saveCanceled) {
+        pendingDiscardAction_ = PendingDiscardAction::None;
+        pendingDiscardPath_.clear();
+        continueAfterSave_ = false;
+    }
     if (!exportPath.empty()) {
         std::snprintf(exportDialog_.outputPath, sizeof exportDialog_.outputPath, "%s",
                       exportPath.c_str());
+    }
+    if (!regFontPath.empty()) {
+        settings_.uiRegularFont = UiFontFamily::Custom;
+        settings_.customRegularFontPath = regFontPath;
+        settingsDialog_.draft.uiRegularFont = UiFontFamily::Custom;
+        settingsDialog_.draft.customRegularFontPath = regFontPath;
+        fontsDirty_ = true;
+    }
+    if (!boldFontPath.empty()) {
+        settings_.uiBoldFont = UiFontFamily::Custom;
+        settings_.customBoldFontPath = boldFontPath;
+        settingsDialog_.draft.uiBoldFont = UiFontFamily::Custom;
+        settingsDialog_.draft.customBoldFontPath = boldFontPath;
+        fontsDirty_ = true;
+    }
+    if (!exportDir.empty()) {
+        settings_.defaultExportDir = exportDir;
+        settingsDialog_.draft.defaultExportDir = exportDir;
+    }
+    if (!whisperModel.empty()) {
+        std::snprintf(autoCaptionsDialog_.customModelPath,
+                      sizeof autoCaptionsDialog_.customModelPath, "%s", whisperModel.c_str());
+        settings_.whisperModelPath = whisperModel;
+    }
+    if (!saveSrtPath.empty()) {
+        std::string srtErr;
+        if (ops::exportCaptionsToSrt(autoCaptionsDialog_.reviewedSegments, saveSrtPath, &srtErr)) {
+            autoCaptionsDialog_.statusBanner = "Exported captions: " + saveSrtPath;
+            statusMessage_ = "Saved " + saveSrtPath;
+        } else {
+            autoCaptionsDialog_.statusBanner = "SRT export failed: " + srtErr;
+        }
     }
 }
 
@@ -275,13 +626,11 @@ void App::drawMainMenuBar() {
 
     if (ImGui::BeginMenu("File")) {
         if (ImGui::MenuItem("New Project", "Ctrl+N")) {
-            playback_.stop();
-            thumbs_.clear();
-            waveforms_.clear();
-            editor_.reset(Project::createDefault(), "");
-            statusMessage_ = "Created new project";
+            requestWithUnsavedCheck(PendingDiscardAction::NewProject);
         }
-        if (ImGui::MenuItem("Open Project...", "Ctrl+O")) showOpenProjectDialog();
+        if (ImGui::MenuItem("Open Project...", "Ctrl+O")) {
+            requestWithUnsavedCheck(PendingDiscardAction::OpenProjectDialog);
+        }
         if (ImGui::MenuItem("Save Project", "Ctrl+S")) {
             if (editor_.path().empty())
                 showSaveProjectDialog();
@@ -297,7 +646,9 @@ void App::drawMainMenuBar() {
             exportDialog_.open = true;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Exit")) quitRequested_ = true;
+        if (ImGui::MenuItem("Exit")) {
+            requestWithUnsavedCheck(PendingDiscardAction::ExitApp);
+        }
         ImGui::EndMenu();
     }
 
@@ -305,46 +656,39 @@ void App::drawMainMenuBar() {
         if (ImGui::MenuItem("Undo", "Ctrl+Z", false, editor_.canUndo())) editor_.undo();
         if (ImGui::MenuItem("Redo", "Ctrl+Y", false, editor_.canRedo())) editor_.redo();
         ImGui::Separator();
-        if (ImGui::MenuItem("Copy Clip", "Ctrl+C", false, editor_.selectedClip != 0)) {
-            if (const Clip* c = ops::findClip(editor_.project(), editor_.selectedClip)) {
-                timelineView_.clipboardClip = *c;
+        if (ImGui::MenuItem("Select All Clips", "Ctrl+A", false,
+                            editor_.project().duration() > 0 ||
+                                !editor_.project().tracks.empty())) {
+            selectAllClips(editor_);
+        }
+        const bool hasSel = !editor_.selectedClips().empty();
+        if (ImGui::MenuItem("Copy Selected", "Ctrl+C", false, hasSel)) {
+            const int n = copySelectedClips(editor_, timelineView_);
+            if (n > 0) {
+                statusMessage_ = n == 1 ? "Copied clip" : ("Copied " + std::to_string(n) + " clips");
             }
         }
-        if (ImGui::MenuItem("Paste Clip", "Ctrl+V", false,
-                            timelineView_.clipboardClip.has_value())) {
-            int pasted = 0;
-            const Clip src = *timelineView_.clipboardClip;
-            const Time at = playback_.playhead();
-            editor_.edit([&](Project& p) {
-                pasted = ops::pasteClip(p, src, 0, at);
-                return pasted != 0;
-            });
-            if (pasted != 0) editor_.selectedClip = pasted;
+        if (ImGui::MenuItem("Paste Clips", "Ctrl+V", false, !timelineView_.clipboard.empty())) {
+            pasteClipboardClips(editor_, timelineView_, playback_.playhead());
         }
-        if (ImGui::MenuItem("Duplicate Clip", "Ctrl+D", false, editor_.selectedClip != 0)) {
-            const int id = editor_.selectedClip;
-            int dup = 0;
-            editor_.edit([&](Project& p) {
-                dup = ops::duplicateClip(p, id);
-                return dup != 0;
-            });
-            if (dup != 0) editor_.selectedClip = dup;
+        if (ImGui::MenuItem("Duplicate Selected", "Ctrl+D", false, hasSel)) {
+            duplicateSelectedClips(editor_);
         }
         if (ImGui::MenuItem("Split at Playhead", "S")) {
-            const Time t = playback_.playhead();
-            const int pref = editor_.selectedClip;
-            editor_.edit([&](Project& p) { return !ops::splitAt(p, t, pref).empty(); });
+            splitSelectedClipsAt(editor_, playback_.playhead());
         }
-        if (ImGui::MenuItem("Delete Selected Clip", "Del", false, editor_.selectedClip != 0)) {
-            const int id = editor_.selectedClip;
-            editor_.edit([&](Project& p) { return ops::deleteClip(p, id); });
-            editor_.selectedClip = 0;
+        if (ImGui::MenuItem("Delete Selected", "Del", false, hasSel)) {
+            deleteSelectedClips(editor_, false);
         }
-        if (ImGui::MenuItem("Ripple Delete Clip", "Shift+Del", false, editor_.selectedClip != 0)) {
-            const int id = editor_.selectedClip;
-            editor_.edit([&](Project& p) { return ops::rippleDeleteClip(p, id); });
-            editor_.selectedClip = 0;
+        if (ImGui::MenuItem("Ripple Delete Selected", "Shift+Del", false, hasSel)) {
+            deleteSelectedClips(editor_, true);
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Auto Captions (Whisper AI)...")) {
+            autoCaptionsDialog_.preferredClipId = editor_.selectedClip();
+            autoCaptionsDialog_.open = true;
+        }
+        if (ImGui::MenuItem("Settings...", "Ctrl+,")) settingsDialog_.open = true;
         ImGui::EndMenu();
     }
 
@@ -369,6 +713,10 @@ void App::drawMainMenuBar() {
         exportDialog_.open = true;
     }
     ImGui::SameLine();
+    if (ui::Button("Settings", ImVec2(76, 22))) {
+        settingsDialog_.open = true;
+    }
+    ImGui::SameLine();
     ImGui::TextDisabled("|  %s%s  |  %s",
                         editor_.path().empty() ? "Untitled.vcut" : editor_.path().c_str(),
                         editor_.dirty() ? " *" : "", statusMessage_.c_str());
@@ -382,9 +730,15 @@ void App::handleShortcuts() {
 
     const bool ctrl = io.KeyCtrl;
     const bool shift = io.KeyShift;
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Comma)) settingsDialog_.open = true;
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_N)) {
+        requestWithUnsavedCheck(PendingDiscardAction::NewProject);
+    }
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z)) editor_.undo();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y)) editor_.redo();
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O)) showOpenProjectDialog();
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_O)) {
+        requestWithUnsavedCheck(PendingDiscardAction::OpenProjectDialog);
+    }
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S)) {
         if (editor_.path().empty())
             showSaveProjectDialog();
@@ -396,30 +750,23 @@ void App::handleShortcuts() {
         playback_.pause();
         exportDialog_.open = true;
     }
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C) && editor_.selectedClip != 0) {
-        if (const Clip* c = ops::findClip(editor_.project(), editor_.selectedClip)) {
-            timelineView_.clipboardClip = *c;
-            statusMessage_ = "Copied clip";
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A)) {
+        selectAllClips(editor_);
+    }
+    if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Escape) && !editor_.selectedClips().empty()) {
+        editor_.clearSelection();
+    }
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_C) && !editor_.selectedClips().empty()) {
+        const int n = copySelectedClips(editor_, timelineView_);
+        if (n > 0) {
+            statusMessage_ = n == 1 ? "Copied clip" : ("Copied " + std::to_string(n) + " clips");
         }
     }
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V) && timelineView_.clipboardClip.has_value()) {
-        int pasted = 0;
-        const Clip src = *timelineView_.clipboardClip;
-        const Time at = playback_.playhead();
-        editor_.edit([&](Project& p) {
-            pasted = ops::pasteClip(p, src, 0, at);
-            return pasted != 0;
-        });
-        if (pasted != 0) editor_.selectedClip = pasted;
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_V) && !timelineView_.clipboard.empty()) {
+        pasteClipboardClips(editor_, timelineView_, playback_.playhead());
     }
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D) && editor_.selectedClip != 0) {
-        const int id = editor_.selectedClip;
-        int dup = 0;
-        editor_.edit([&](Project& p) {
-            dup = ops::duplicateClip(p, id);
-            return dup != 0;
-        });
-        if (dup != 0) editor_.selectedClip = dup;
+    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D) && !editor_.selectedClips().empty()) {
+        duplicateSelectedClips(editor_);
     }
 
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Space)) playback_.togglePlay();
@@ -427,18 +774,12 @@ void App::handleShortcuts() {
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_K)) playback_.pause();
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_L)) playback_.shuttleForward();
     if ((!ctrl && ImGui::IsKeyPressed(ImGuiKey_S)) || (ctrl && ImGui::IsKeyPressed(ImGuiKey_B))) {
-        const Time t = playback_.playhead();
-        const int pref = editor_.selectedClip;
-        editor_.edit([&](Project& p) { return !ops::splitAt(p, t, pref).empty(); });
+        splitSelectedClipsAt(editor_, playback_.playhead());
     }
     if (!ctrl &&
         (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) &&
-        editor_.selectedClip != 0) {
-        const int id = editor_.selectedClip;
-        editor_.edit([&](Project& p) {
-            return shift ? ops::rippleDeleteClip(p, id) : ops::deleteClip(p, id);
-        });
-        editor_.selectedClip = 0;
+        !editor_.selectedClips().empty()) {
+        deleteSelectedClips(editor_, shift);
     }
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
         playback_.stepFrames(editor_.project(), -1);
@@ -476,6 +817,16 @@ int App::run(int maxFrames) {
     const SDL_DisplayID displayId = SDL_GetPrimaryDisplay();
     float scale = SDL_GetDisplayContentScale(displayId);
     if (scale <= 0.0f) scale = 1.0f;
+    displayScale_ = scale;
+
+    settings_ = loadUserSettings();
+    appliedSettings_ = settings_;
+    if (editor_.path().empty() && editor_.project().assets.empty() &&
+        editor_.project().duration() == 0) {
+        editor_.reset(makeConfiguredProject(), "");
+    }
+    timelineView_.snapEnabled = settings_.timelineSnapByDefault;
+    applyExportDefaultsFromSettings();
 
     int winW = 1280;
     int winH = 720;
@@ -523,12 +874,8 @@ int App::run(int maxFrames) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
+    reloadFonts();
     applyTheme();
-    ImGui::GetStyle().ScaleAllSizes(scale);
-    ImGui::GetStyle().FontScaleDpi = scale;
-    if (std::filesystem::exists("C:\\Windows\\Fonts\\segoeui.ttf")) {
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 16.0f);
-    }
 
     ImGui_ImplSDL3_InitForOpenGL(window_, glCtx);
     ImGui_ImplOpenGL3_Init("#version 150");
@@ -543,22 +890,37 @@ int App::run(int maxFrames) {
         exportDialog_.open = true;
     };
     callbacks.onBrowseExportPath = [this]() { showBrowseExportDialog(); };
+    callbacks.onOpenSettingsDialog = [this]() { settingsDialog_.open = true; };
+    callbacks.onBrowseUiFont = [this](bool isBold) { showBrowseUiFontDialog(isBold); };
+    callbacks.onBrowseDefaultExportDir = [this]() { showBrowseDefaultExportDirDialog(); };
+    callbacks.onOpenAutoCaptions = [this](int preferredClipId) {
+        playback_.pause();
+        autoCaptionsDialog_.preferredClipId = preferredClipId;
+        autoCaptionsDialog_.open = true;
+    };
+    callbacks.onBrowseWhisperModel = [this]() { showBrowseWhisperModelDialog(); };
+    callbacks.onBrowseSaveSrt = [this]() { showBrowseSaveSrtDialog(); };
 
+    const std::string settingsPath = defaultSettingsPath();
+    const std::string modelsDir = defaultModelsDir();
     int frameCount = 0;
     while (!quitRequested_) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             ImGui_ImplSDL3_ProcessEvent(&ev);
-            if (ev.type == SDL_EVENT_QUIT) quitRequested_ = true;
-            if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
-                ev.window.windowID == SDL_GetWindowID(window_)) {
-                quitRequested_ = true;
+            if (ev.type == SDL_EVENT_QUIT ||
+                (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
+                 ev.window.windowID == SDL_GetWindowID(window_))) {
+                if (maxFrames > 0)
+                    quitRequested_ = true;
+                else
+                    requestWithUnsavedCheck(PendingDiscardAction::ExitApp);
             }
             if (ev.type == SDL_EVENT_DROP_FILE && ev.drop.data) {
                 const std::string dropped = ev.drop.data;
                 const auto ext = pathFromUtf8(dropped).extension();
                 if (ext == ".vcut")
-                    openProjectFile(dropped);
+                    requestWithUnsavedCheck(PendingDiscardAction::OpenProjectPath, dropped);
                 else if (ext == ".srt")
                     importSubtitlesFile(dropped);
                 else
@@ -566,7 +928,30 @@ int App::run(int maxFrames) {
             }
         }
 
+        {
+            const std::string projLabel =
+                editor_.path().empty()
+                    ? "Untitled.vcut"
+                    : pathToUtf8(pathFromUtf8(editor_.path()).filename());
+            const std::string title =
+                "VCut - " + projLabel + (editor_.dirty() ? " *" : "");
+            if (title != lastWindowTitle_) {
+                SDL_SetWindowTitle(window_, title.c_str());
+                lastWindowTitle_ = title;
+            }
+        }
+
         processPendingDialogResults();
+
+        if (fontsDirty_) {
+            reloadFonts();
+            fontsDirty_ = false;
+            uiDirty_ = true;
+        }
+        if (uiDirty_) {
+            applyTheme();
+            uiDirty_ = false;
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -582,24 +967,68 @@ int App::run(int maxFrames) {
         }
 
         const ProjectSettings& ps = editor_.project().settings;
-        const FitRect pr = fitRect(ps.width, ps.height, kPreviewRenderW, kPreviewRenderH);
-        const int previewW = std::max(64, (pr.w + 1) & ~1);
-        const int previewH = std::max(64, (pr.h + 1) & ~1);
+        const auto [previewW, previewH] = computePreviewRenderSize(ps.width, ps.height);
         if (playback_.updateFrame(editor_.project(), editor_.version(), previewW, previewH,
                                   io.DeltaTime)) {
             previewTex_.upload(playback_.frameWidth(), playback_.frameHeight(),
                                playback_.frameRgba().data());
         }
 
-        drawMediaBinPanel(editor_, playback_, thumbs_, callbacks);
+        drawMediaBinPanel(editor_, playback_, thumbs_, shapedText_, settings_, callbacks);
         drawPreviewPanel(editor_, playback_, timelineView_, previewTex_);
-        drawInspectorPanel(editor_, playback_, timelineView_);
-        drawTimelinePanel(editor_, playback_, timelineView_, waveforms_);
+        drawInspectorPanel(editor_, playback_, timelineView_, shapedText_, callbacks);
+        drawTimelinePanel(editor_, playback_, timelineView_, waveforms_, shapedText_, settings_,
+                          callbacks);
         drawExportDialog(editor_.project(), exportDialog_, exportJob_, callbacks);
+        drawUnsavedChangesDialog();
+
+        bool captionsSaveSettings = false;
+        drawAutoCaptionsDialog(editor_, playback_, shapedText_, captionPreviewComp_,
+                               captionPreviewTex_, autoCaptionsDialog_, transcribeJob_,
+                               modelDownloadJob_, settings_, modelsDir, callbacks,
+                               captionsSaveSettings);
+        if (captionsSaveSettings) {
+            appliedSettings_ = settings_;
+            std::string err;
+            saveUserSettings(settings_, settingsPath, &err);
+        }
+
+        bool settingsChanged = false;
+        bool settingsSaveRequested = false;
+        drawSettingsDialog(settingsDialog_, settings_, settingsPath, callbacks, settingsChanged,
+                           settingsSaveRequested);
+        if (settingsChanged) {
+            if (fontNeedsAtlasRebuild(appliedSettings_, settings_)) fontsDirty_ = true;
+            uiDirty_ = true;
+            appliedSettings_ = settings_;
+        }
+        if (settingsSaveRequested) {
+            std::string err;
+            if (saveUserSettings(settings_, settingsPath, &err)) {
+                applyExportDefaultsFromSettings();
+                statusMessage_ = "Saved user settings";
+            } else {
+                statusMessage_ = "Settings save failed: " + err;
+            }
+        }
+
+        if (maxFrames == 0 && settings_.autoSaveEnabled && editor_.dirty()) {
+            autoSaveTimerSec_ += static_cast<double>(io.DeltaTime);
+            if (autoSaveTimerSec_ >= static_cast<double>(settings_.autoSaveIntervalSec)) {
+                autoSaveTimerSec_ = 0.0;
+                std::string autoErr;
+                if (saveProject(editor_.project(), autoSaveProjectPath(), &autoErr)) {
+                    statusMessage_ = "Auto-saved backup";
+                }
+            }
+        } else if (!editor_.dirty()) {
+            autoSaveTimerSec_ = 0.0;
+        }
 
         ImGui::Render();
         glViewport(0, 0, static_cast<int>(io.DisplaySize.x), static_cast<int>(io.DisplaySize.y));
-        glClearColor(0.08f, 0.09f, 0.11f, 1.0f);
+        const ImVec4 bg = ui::theme().clearColor;
+        glClearColor(bg.x, bg.y, bg.z, bg.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window_);
@@ -611,9 +1040,16 @@ int App::run(int maxFrames) {
 
     exportJob_.cancel();
     exportJob_.wait();
+    transcribeJob_.cancel();
+    transcribeJob_.wait();
+    modelDownloadJob_.cancel();
+    modelDownloadJob_.wait();
     playback_.shutdownAudio();
     thumbs_.clear();
+    shapedText_.clear();
     previewTex_.reset();
+    captionPreviewTex_.reset();
+    captionPreviewComp_.clear();
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();

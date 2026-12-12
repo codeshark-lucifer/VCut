@@ -32,7 +32,7 @@ void AudioMixer::mix(const Project& project, Time t, int frames, int sampleRate,
     for (const Track& tr : project.tracks) {
         if (tr.muted) continue;
         for (const Clip& c : tr.clips) {
-            if (c.isText || c.muted || c.volume <= 0.0f) continue;
+            if (c.isText || c.isShape || c.muted || c.volume <= 0.0f) continue;
             if (c.end() <= t || c.start >= blockEnd) continue;
             const MediaAsset* asset = project.findAsset(c.assetId);
             if (!asset || !asset->hasAudio || asset->missing) continue;

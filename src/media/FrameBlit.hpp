@@ -16,6 +16,7 @@ struct FitRect {
 };
 
 struct FrameBlitParams {
+    bool fill = false;    // false = Fit/Contain inside canvas, true = Fill/Cover canvas
     float opacity = 1.0f;
     float scale = 1.0f;
     float posX = 0.0f;  // normalized canvas offset (-1.5 .. 1.5)
@@ -42,8 +43,12 @@ struct FrameBlitParams {
 // Largest rectangle with the source aspect ratio that fits (centered) in dst.
 FitRect fitRect(int srcW, int srcH, int dstW, int dstH);
 
+// Smallest centered rectangle with the source aspect ratio that completely covers dst.
+FitRect fillRect(int srcW, int srcH, int dstW, int dstH);
+
 // Computes transformed (possibly partially off-screen) placement rect matching FrameBlitter::blit.
-FitRect transformedRect(int srcW, int srcH, int dstW, int dstH, float scale, float posX, float posY);
+FitRect transformedRect(int srcW, int srcH, int dstW, int dstH, float scale, float posX, float posY,
+                        bool fill = false);
 
 // Scales and composites a decoded frame into an RGBA canvas with optional transform, color
 // adjustments, chroma key, vignette, wipe crop, and opacity blending.

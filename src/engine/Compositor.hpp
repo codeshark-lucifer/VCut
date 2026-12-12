@@ -8,6 +8,7 @@
 
 #include "core/Project.hpp"
 #include "media/FrameBlit.hpp"
+#include "media/ShapeRenderer.hpp"
 #include "media/TextRenderer.hpp"
 #include "media/VideoDecoder.hpp"
 
@@ -19,6 +20,12 @@ class Compositor {
 public:
     void render(const Project& project, Time t, int width, int height,
                 std::vector<std::uint8_t>& rgba);
+
+    // Renders a single live TextOverlay preview over either the active video frame at `t`
+    // or a neutral studio backdrop when `includeVideoFrame` is false (or no video at `t`).
+    void renderOverlayPreview(const Project& project, Time t, const TextOverlay& overlay,
+                              float posY, int width, int height, bool includeVideoFrame,
+                              std::vector<std::uint8_t>& rgba);
 
     // Computes canvas bounding box for an interactive clip overlay (for Preview drag/scale UI).
     FitRect clipScreenBox(const Project& project, const Clip& clip, int width, int height);
@@ -41,6 +48,7 @@ private:
     std::unordered_map<int, Entry> decoders_;
     FrameBlitter blitter_;
     TextRenderer textRenderer_;
+    ShapeRenderer shapeRenderer_;
 };
 
 }  // namespace vcut

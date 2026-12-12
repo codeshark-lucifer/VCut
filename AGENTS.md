@@ -8,9 +8,10 @@ This file documents the architecture, build commands, conventions, and design in
 
 **VCut** is a lightweight, CapCut-inspired desktop video editor written in **C++20** using:
 - **Dear ImGui (docking branch)** + **SDL3** + **OpenGL 3.3 Core** for the UI, windowing, native file dialogs, and audio output stream.
-- **FFmpeg** (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`) for probing, decoding, scaling, resampling, and MP4 (`H.264 + AAC` via CPU `libx264` or GPU `h264_nvenc`/`h264_amf`/`h264_qsv`) encoding.
-- **FreeType2** (`freetype2`) for headless UTF-8 text overlay and subtitle rasterization.
-- **nlohmann/json** for `.vcut` project file serialization.
+- **FFmpeg** (`libavformat`, `libavcodec`, `libswscale`, `libswresample`, `libavutil`) for probing, decoding, scaling, resampling, and MP4 (`H.264 + AAC` via CPU `libx264` or GPU `h264_nvenc`/`h264_amf`/`h264_qsv`) encoding with multi-aspect framing.
+- **FreeType2 + HarfBuzz** (`freetype2`, `harfbuzz`) for headless complex-script (Khmer, SEA, Latin) UTF-8 text shaping, outlines, glow, subtitle boxes, HarfBuzz-shaped UI text inputs, and vector shapes.
+- **whisper.cpp + libcurl** (`whisper`, `libcurl`) for offline Auto Captions transcription (Vulkan GPU / CPU fallback) and in-app GGML model downloads.
+- **nlohmann/json** for `.vcut` project and persistent user settings serialization.
 
 ---
 
@@ -52,29 +53,33 @@ VCut/
 │   ├── core/
 │   │   ├── Time.hpp/.cpp       # Microsecond timestamp type (vcut::Time) & HH:MM:SS.cc formatting
 │   │   ├── PathUtil.hpp        # UTF-8 std::string <-> std::filesystem::path conversions
-│   │   ├── Project.hpp/.cpp    # Pure data model: Project, MediaAsset, Track, Clip
-│   │   ├── TimelineOps.hpp/.cpp# Non-overlapping edit ops: add/append/move/trim/split/extractAudio/snap
-│   │   └── Editor.hpp          # Project owner with snapshot Undo/Redo & continuous gesture coalescing
+│   │   ├── Project.hpp/.cpp    # Pure data model: Project, AspectRatio helpers, MediaAsset, Track, Clip
+│   │   ├── UserSettings.hpp    # Persistent UI themes, fonts, project/export/Whisper defaults
+│   │   ├── TimelineOps.hpp/.cpp# Non-overlapping edit ops, multi-clip ops, captions, & snap
+│   │   └── Editor.hpp          # Project owner with multi-selection, Undo/Redo & gesture coalescing
 │   ├── media/
 │   │   ├── FFmpeg.hpp          # C headers wrapper & FFmpeg helpers
 │   │   ├── MediaProbe.hpp/.cpp # Inspects media files into MediaAsset structs
 │   │   ├── VideoDecoder.hpp/.cpp # Frame-accurate video & still-image decoder with smart seeking
 │   │   ├── AudioDecoder.hpp/.cpp # Stereo float resampler/decoder via libswresample
-│   │   ├── FrameBlit.hpp/.cpp  # Aspect-ratio letterbox scaling, transforms, color/chroma key, thumbnails
-│   │   ├── TextRenderer.hpp/.cpp # FreeType2 headless UTF-8 text & subtitle pill rasterizer
+│   │   ├── FrameBlit.hpp/.cpp  # Aspect Fit/Fill scaling, transforms, color/chroma key, thumbnails
+│   │   ├── ShapeRenderer.hpp/.cpp # Headless SDF vector shapes (rect/circle/triangle/star/arrow, borders)
+│   │   ├── TextRenderer.hpp/.cpp # HarfBuzz + FreeType2 headless complex text shaping & style effects
+│   │   ├── Transcriber.hpp/.cpp  # Whisper AI speech-to-text & GGML model downloader
 │   │   └── Waveform.hpp/.cpp   # Audio peak extraction & caching for timeline clip waveforms
 │   ├── engine/
-│   │   ├── Compositor.hpp/.cpp # Evaluates visible video tracks at Time t into an RGBA buffer
+│   │   ├── Compositor.hpp/.cpp # Evaluates visible tracks & caption previews into RGBA buffers
 │   │   ├── AudioMixer.hpp/.cpp # Mixes unmuted clips at Time t with volume, fade-in/out & peak metering
 │   │   └── PlaybackEngine.hpp/.cpp # SDL_AudioStream callback + smooth 60fps playhead sync
 │   ├── export/
-│   │   └── Exporter.hpp/.cpp   # Offline MP4 (H.264 + AAC) encoder & background ExportJob thread
+│   │   └── Exporter.hpp/.cpp   # Offline multi-aspect MP4 (H.264 + AAC) encoder & ExportJob thread
 │   ├── io/
-│   │   └── ProjectSerializer.hpp/.cpp # .vcut JSON project save/load
+│   │   ├── ProjectSerializer.hpp/.cpp  # .vcut JSON project save/load
+│   │   └── SettingsSerializer.hpp/.cpp # %APPDATA%\VCut\settings.json load/save
 │   └── ui/
 │       ├── Texture.hpp         # OpenGL texture wrapper (GlTexture) & ThumbnailCache
-│       ├── Widgets.hpp         # Custom-drawn buttons, sliders, scrubber bar, toggle switches
-│       └── Panels.hpp/.cpp     # Media Bin, Preview, Inspector, Timeline, and Export Dialog panels
+│       ├── Widgets.hpp         # Custom theme palette, buttons, sliders, scrubber bar, toggles
+│       └── Panels.hpp/.cpp     # Media Bin, Preview, Inspector, Timeline, Settings, Captions & Export dialogs
 └── tests/
     ├── test_timeline.cpp       # Unit tests for timeline ops, audio extraction, undo/redo, JSON I/O
     └── test_pipeline.cpp       # End-to-end FFmpeg decode, waveform, mix, composite, and MP4 export test

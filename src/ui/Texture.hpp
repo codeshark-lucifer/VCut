@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "core/Project.hpp"
 #include "media/FrameBlit.hpp"
+#include "media/TextRenderer.hpp"
 
 namespace vcut {
 
@@ -106,6 +109,75 @@ private:
         GlTexture tex;
     };
     std::unordered_map<int, Entry> cache_;
+};
+
+inline bool hasNonAscii(std::string_view s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return true;
+    }
+    return false;
+}
+
+class ShapedTextCache {
+public:
+    struct Result {
+        ImTextureID tex = 0;
+        int texW = 0;
+        int texH = 0;
+        const TextRenderer::ShapedUiText* layout = nullptr;
+    };
+
+    Result get(const std::string& utf8, TextFontStyle fontStyle, int pixelSize,
+               int maxWidthPx = 0) {
+        if (pixelSize <= 0) return {};
+        const Key key{utf8, static_cast<int>(fontStyle), pixelSize, maxWidthPx};
+        auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            return {it->second.tex.imguiId(), it->second.w, it->second.h, &it->second.layout};
+        }
+        if (cache_.size() > 160) cache_.clear();
+
+        Entry e;
+        std::vector<std::uint8_t> rgba;
+        if (renderer_.renderUiText(utf8, fontStyle, pixelSize, maxWidthPx, 255, 255, 255, rgba,
+                                   e.w, e.h, &e.layout) &&
+            e.w > 0 && e.h > 0) {
+            e.tex.upload(e.w, e.h, rgba.data());
+        }
+        auto [ins, _] = cache_.emplace(key, std::move(e));
+        return {ins->second.tex.imguiId(), ins->second.w, ins->second.h, &ins->second.layout};
+    }
+
+    void clear() { cache_.clear(); }
+
+private:
+    struct Key {
+        std::string text;
+        int style = 0;
+        int px = 0;
+        int maxW = 0;
+        bool operator==(const Key& o) const {
+            return style == o.style && px == o.px && maxW == o.maxW && text == o.text;
+        }
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const {
+            std::size_t h = std::hash<std::string>{}(k.text);
+            h ^= static_cast<std::size_t>(k.style) * 2654435761u;
+            h ^= static_cast<std::size_t>(k.px) * 1315423911u;
+            h ^= static_cast<std::size_t>(k.maxW) * 97531u;
+            return h;
+        }
+    };
+    struct Entry {
+        GlTexture tex;
+        int w = 0;
+        int h = 0;
+        TextRenderer::ShapedUiText layout;
+    };
+
+    TextRenderer renderer_;
+    std::unordered_map<Key, Entry, KeyHash> cache_;
 };
 
 }  // namespace vcut

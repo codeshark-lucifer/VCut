@@ -17,6 +17,12 @@ enum class EncoderBackend {
     Qsv,      // Intel Quick Sync (h264_qsv)
 };
 
+enum class ExportFraming {
+    FitCanvas = 0,     // Keep project aspect ratio cleanly letterboxed/pillarboxed inside target WxH
+    FillCanvas = 1,    // Scale project canvas to cover target WxH and crop with pan offset
+    ReflowLayers = 2,  // Re-composite timeline layers directly onto target WxH
+};
+
 struct ExportOptions {
     std::string outputPath;
     int width = 0;       // 0 = use project settings
@@ -26,6 +32,9 @@ struct ExportOptions {
     int crf = 21;        // H.264 quality (lower = higher quality)
     std::string preset = "veryfast";
     EncoderBackend encoder = EncoderBackend::CpuX264;
+    ExportFraming framing = ExportFraming::FitCanvas;
+    float framingPanX = 0.0f;  // -1.0 .. 1.0 crop offset when framing == FillCanvas
+    float framingPanY = 0.0f;  // -1.0 .. 1.0 crop offset when framing == FillCanvas
 };
 
 // Synchronously exports `project` to an MP4 (H.264 + AAC) file.

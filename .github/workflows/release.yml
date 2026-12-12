@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.3.0)"
         required: true
-        default: "v0.1.0"
+        default: "v0.3.0"
 
 permissions:
   contents: write
@@ -37,6 +37,9 @@ jobs:
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-whisper.cpp
+            mingw-w64-ucrt-x86_64-curl
             mingw-w64-ucrt-x86_64-nlohmann-json
 
       - name: Configure & Build Release
@@ -53,7 +56,7 @@ jobs:
         run: |
           $tag = "${{ github.ref_name }}"
           if (-not $tag.StartsWith("v")) { $tag = "${{ github.event.inputs.tag }}" }
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v0.1.0" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "v0.3.0" }
 
           $binDir = "D:\a\_temp\msys64\ucrt64\bin"
           if (-not (Test-Path $binDir)) { $binDir = "C:\msys64\ucrt64\bin" }
@@ -67,6 +70,16 @@ jobs:
           $queue = New-Object System.Collections.Generic.Queue[string]
           $seen = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
           $queue.Enqueue("$distDir/vcut.exe")
+
+          # Enqueue dynamically loaded GGML backends (Whisper CPU/Vulkan) alongside direct EXE imports
+          Get-ChildItem -Path $binDir -Filter "ggml-*.dll" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notlike "ggml-rpc*" } |
+              ForEach-Object {
+                  if ($seen.Add($_.Name)) {
+                      Copy-Item $_.FullName $distDir -Force
+                      $queue.Enqueue((Join-Path $distDir $_.Name))
+                  }
+              }
 
           while ($queue.Count -gt 0) {
               $current = $queue.Dequeue()

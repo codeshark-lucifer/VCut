@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/Time.hpp"
@@ -30,13 +31,93 @@ enum class TrackKind { Video, Audio };
 
 enum class TransitionKind { None, Dissolve, DipToBlack, WipeLeft, WipeRight };
 
+enum class TextAlign { Left = 0, Center = 1, Right = 2 };
+
+enum class TextFontStyle {
+    Auto = 0,
+    KhmerBattambang = 1,
+    KhmerMuol = 2,
+    KhmerUIBold = 3,
+    KhmerContent = 4,
+    SegoeUIBold = 5,
+    LeelawadeeUI = 6,
+};
+
+enum class CaptionStylePreset {
+    ClassicSubtitle = 0,
+    CapCutPop = 1,
+    NeonGlow = 2,
+    MinimalShadow = 3,
+    AccentBadge = 4,
+};
+
+enum class ClipFitMode { Fit = 0, Fill = 1 };
+
+struct AspectPreset {
+    const char* ratio;
+    const char* name;
+    int width;
+    int height;
+};
+
+// Reference overlay scaling factor tied to the shorter canvas edge (1080p baseline),
+// keeping text, outlines, and vector shapes proportional across landscape, portrait, and square.
+inline float overlayScaleFactor(int dstW, int dstH, float scale = 1.0f) {
+    const int ref = std::max(1, std::min(dstW, dstH));
+    return (static_cast<float>(ref) / 1080.0f) * std::clamp(scale, 0.1f, 4.0f);
+}
+
+const std::vector<AspectPreset>& standardAspectPresets();
+std::string formatAspectRatio(int w, int h);
+bool sameAspectRatio(int w1, int h1, int w2, int h2);
+std::pair<int, int> scaleAspectDimensions(int baseW, int baseH, int shortEdge);
+std::pair<int, int> computePreviewRenderSize(int projW, int projH);
+
+struct CaptionSegment {
+    Time start = 0;
+    Time end = 0;
+    std::string text;
+    bool enabled = true;
+};
+
 struct TextOverlay {
     std::string content = "Sample Text";
     int fontSize = 64;  // height in px relative to a 1080p reference canvas
+    TextFontStyle fontStyle = TextFontStyle::Auto;
+    TextAlign align = TextAlign::Center;
     float color[3] = {1.0f, 1.0f, 1.0f};
     float bgColor[3] = {0.0f, 0.0f, 0.0f};
     float bgOpacity = 0.45f;
+    float bgBorderColor[3] = {1.0f, 1.0f, 1.0f};
+    float bgBorderWidth = 0.0f;  // px relative to 1080p canvas (0 = off)
+    float bgRadius = 16.0f;      // corner radius px relative to 1080p canvas
+    float outlineColor[3] = {0.0f, 0.0f, 0.0f};
+    float outlineWidth = 0.0f;   // px relative to 1080p canvas (0 = off)
+    float glowColor[3] = {0.0f, 0.85f, 1.0f};
+    float glowAmount = 0.0f;     // 0.0 .. 1.0
     bool shadow = true;
+};
+
+struct CaptionApplyOptions {
+    std::string trackName = "Auto Captions";
+    bool replaceExistingTrack = true;
+    TextOverlay textStyle;
+    float posY = 0.34f;
+};
+
+enum class ShapeKind { Rectangle = 0, Circle = 1, Triangle = 2, Star = 3, Arrow = 4 };
+
+struct ShapeOverlay {
+    ShapeKind kind = ShapeKind::Rectangle;
+    float width = 420.0f;          // px relative to 1080p canvas
+    float height = 240.0f;         // px relative to 1080p canvas
+    float fillColor[3] = {0.0f, 0.80f, 0.855f};
+    float fillOpacity = 0.85f;     // 0.0 .. 1.0 (0 = hollow border-only shape)
+    float borderColor[3] = {1.0f, 1.0f, 1.0f};
+    float borderWidth = 6.0f;      // px relative to 1080p canvas (0 = borderless)
+    float borderOpacity = 1.0f;    // 0.0 .. 1.0
+    float cornerRadius = 20.0f;    // px relative to 1080p canvas (Rectangle)
+    bool shadow = false;
 };
 
 // A piece of media or a text overlay placed on the timeline.
@@ -59,6 +140,7 @@ struct Clip {
     Time fadeOut = 0;
 
     // Video transform & compositing
+    ClipFitMode fitMode = ClipFitMode::Fit;
     float opacity = 1.0f;  // 0.0 .. 1.0
     float scale = 1.0f;    // 0.1 .. 4.0
     float posX = 0.0f;     // normalized canvas offset (-1.5 .. 1.5; 0 = centered)
@@ -83,9 +165,11 @@ struct Clip {
     TransitionKind transitionIn = TransitionKind::None;
     Time transitionInDur = 0;
 
-    // Text overlay properties (used when isText == true)
+    // Text & Shape overlay properties
     bool isText = false;
     TextOverlay text;
+    bool isShape = false;
+    ShapeOverlay shape;
 
     Time sourceDuration() const { return out - in; }
     Time duration() const {

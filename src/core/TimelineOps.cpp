@@ -8,6 +8,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 
 #include "core/PathUtil.hpp"
 
@@ -17,8 +18,24 @@ namespace {
 
 Time minClipDuration(const Project& p) { return std::max<Time>(1, p.settings.frameDuration()); }
 bool isStill(const MediaAsset& a) { return a.type == MediaType::Image || a.type == MediaType::Text; }
+bool isSyntheticOverlay(const Clip& c) { return c.isText || c.isShape; }
 bool isElasticClip(const Clip& c, const MediaAsset* a) {
-    return c.isText || (a && isStill(*a));
+    return isSyntheticOverlay(c) || (a && isStill(*a));
+}
+
+Track* findOrCreateOverlayTrack(Project& p, int trackId, Time start, Time duration) {
+    Track* target = trackId != 0 ? p.findTrack(trackId) : nullptr;
+    if (target && target->kind != TrackKind::Video) target = nullptr;
+    if (!target) {
+        for (auto& t : p.tracks) {
+            if (t.kind == TrackKind::Video && isFree(t, start, start + duration)) {
+                target = &t;
+                break;
+            }
+        }
+        if (!target) target = p.findTrack(addTrack(p, TrackKind::Video));
+    }
+    return target;
 }
 
 void clampFades(Clip& c) {
@@ -83,7 +100,7 @@ bool trackAccepts(const Track& track, const MediaAsset& asset) {
 }
 
 bool clipAcceptsTrack(const Track& track, const Clip& clip, const Project& p) {
-    if (clip.isText) return track.kind == TrackKind::Video;
+    if (isSyntheticOverlay(clip)) return track.kind == TrackKind::Video;
     const MediaAsset* asset = p.findAsset(clip.assetId);
     return asset != nullptr && trackAccepts(track, *asset);
 }
@@ -170,20 +187,7 @@ int appendClip(Project& p, int assetId) {
 int addTextClip(Project& p, int trackId, Time start, const std::string& text, Time duration) {
     if (duration <= 0) duration = kDefaultTextDuration;
     start = std::max<Time>(0, start);
-
-    Track* target = trackId != 0 ? p.findTrack(trackId) : nullptr;
-    if (target && target->kind != TrackKind::Video) target = nullptr;
-
-    if (!target) {
-        // Pick the topmost Video track where [start, start + duration) is free.
-        for (auto& t : p.tracks) {
-            if (t.kind == TrackKind::Video && isFree(t, start, start + duration)) {
-                target = &t;
-                break;
-            }
-        }
-        if (!target) target = p.findTrack(addTrack(p, TrackKind::Video));
-    }
+    Track* target = findOrCreateOverlayTrack(p, trackId, start, duration);
     if (!target) return 0;
 
     Clip c;
@@ -191,6 +195,30 @@ int addTextClip(Project& p, int trackId, Time start, const std::string& text, Ti
     c.assetId = 0;
     c.isText = true;
     c.text.content = text.empty() ? "Sample Text" : text;
+    c.in = 0;
+    c.out = duration;
+    c.start = findFreeStart(*target, start, duration);
+    const int id = c.id;
+    target->clips.push_back(std::move(c));
+    sortTrack(*target);
+    return id;
+}
+
+int addShapeClip(Project& p, int trackId, Time start, ShapeKind kind, Time duration) {
+    if (duration <= 0) duration = kDefaultTextDuration;
+    start = std::max<Time>(0, start);
+    Track* target = findOrCreateOverlayTrack(p, trackId, start, duration);
+    if (!target) return 0;
+
+    Clip c;
+    c.id = p.newId();
+    c.assetId = 0;
+    c.isShape = true;
+    c.shape.kind = kind;
+    if (kind == ShapeKind::Circle || kind == ShapeKind::Star || kind == ShapeKind::Triangle) {
+        c.shape.width = 280.0f;
+        c.shape.height = 280.0f;
+    }
     c.in = 0;
     c.out = duration;
     c.start = findFreeStart(*target, start, duration);
@@ -282,6 +310,299 @@ int importSrtSubtitles(Project& p, const std::string& path, std::string* error) 
     return created;
 }
 
+void applyCaptionPreset(TextOverlay& tx, CaptionStylePreset preset) {
+    tx.bgBorderWidth = 0.0f;
+    tx.outlineWidth = 0.0f;
+    tx.glowAmount = 0.0f;
+    tx.bgOpacity = 0.0f;
+    tx.shadow = true;
+
+    switch (preset) {
+        case CaptionStylePreset::ClassicSubtitle:
+            tx.color[0] = tx.color[1] = tx.color[2] = 1.0f;
+            tx.bgColor[0] = tx.bgColor[1] = tx.bgColor[2] = 0.0f;
+            tx.bgOpacity = 0.65f;
+            tx.bgRadius = 14.0f;
+            break;
+        case CaptionStylePreset::CapCutPop:
+            tx.color[0] = 1.0f;
+            tx.color[1] = 0.94f;
+            tx.color[2] = 0.45f;
+            tx.outlineColor[0] = tx.outlineColor[1] = tx.outlineColor[2] = 0.0f;
+            tx.outlineWidth = 5.5f;
+            break;
+        case CaptionStylePreset::NeonGlow:
+            tx.color[0] = tx.color[1] = tx.color[2] = 1.0f;
+            tx.outlineColor[0] = 0.0f;
+            tx.outlineColor[1] = 0.72f;
+            tx.outlineColor[2] = 0.92f;
+            tx.outlineWidth = 2.5f;
+            tx.glowColor[0] = 0.0f;
+            tx.glowColor[1] = 0.88f;
+            tx.glowColor[2] = 1.0f;
+            tx.glowAmount = 0.85f;
+            tx.shadow = false;
+            break;
+        case CaptionStylePreset::MinimalShadow:
+            tx.color[0] = tx.color[1] = tx.color[2] = 1.0f;
+            break;
+        case CaptionStylePreset::AccentBadge:
+            tx.color[0] = tx.color[1] = tx.color[2] = 1.0f;
+            tx.bgColor[0] = 0.06f;
+            tx.bgColor[1] = 0.12f;
+            tx.bgColor[2] = 0.20f;
+            tx.bgOpacity = 0.85f;
+            tx.bgBorderColor[0] = 0.0f;
+            tx.bgBorderColor[1] = 0.82f;
+            tx.bgBorderColor[2] = 0.92f;
+            tx.bgBorderWidth = 3.5f;
+            tx.bgRadius = 18.0f;
+            break;
+    }
+}
+
+namespace {
+
+struct Utf8Unit {
+    std::size_t byteStart = 0;
+    std::size_t byteEnd = 0;
+    uint32_t cp = 0;
+    bool isSoftBreak = false;
+    bool canBreakBefore = true;
+    bool isClusterStart = true;
+};
+
+uint32_t decodeUtf8Unit(const std::string& s, std::size_t& pos) {
+    const unsigned char c0 = static_cast<unsigned char>(s[pos]);
+    if (c0 < 0x80) {
+        ++pos;
+        return c0;
+    }
+    uint32_t cp = 0xFFFD;
+    std::size_t extra = 0;
+    if ((c0 & 0xE0) == 0xC0) {
+        cp = c0 & 0x1F;
+        extra = 1;
+    } else if ((c0 & 0xF0) == 0xE0) {
+        cp = c0 & 0x0F;
+        extra = 2;
+    } else if ((c0 & 0xF8) == 0xF0) {
+        cp = c0 & 0x07;
+        extra = 3;
+    } else {
+        ++pos;
+        return 0xFFFD;
+    }
+    ++pos;
+    for (std::size_t i = 0; i < extra && pos < s.size(); ++i) {
+        const unsigned char cx = static_cast<unsigned char>(s[pos]);
+        if ((cx & 0xC0) != 0x80) break;
+        cp = (cp << 6) | (cx & 0x3F);
+        ++pos;
+    }
+    return cp;
+}
+
+bool isCombiningOrKhmerTail(uint32_t cp) {
+    return (cp >= 0x17B6 && cp <= 0x17D3) || cp == 0x17DD ||
+           (cp >= 0x0300 && cp <= 0x036F) || cp == 0x200C || cp == 0x200D;
+}
+
+}  // namespace
+
+std::vector<CaptionSegment> splitCaptionSegments(const std::vector<CaptionSegment>& raw,
+                                                 int maxCharsPerCaption) {
+    std::vector<CaptionSegment> out;
+    for (const CaptionSegment& src : raw) {
+        if (!src.enabled || src.end <= src.start) continue;
+        std::string clean;
+        clean.reserve(src.text.size());
+        bool prevWs = true;
+        for (std::size_t i = 0; i < src.text.size(); ++i) {
+            const char ch = src.text[i];
+            const bool ws = (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r');
+            if (ws) {
+                if (!prevWs) clean.push_back(' ');
+                prevWs = true;
+            } else {
+                clean.push_back(ch);
+                prevWs = false;
+            }
+        }
+        clean = trimCrWs(std::move(clean));
+        if (clean.empty()) continue;
+
+        if (maxCharsPerCaption <= 0) {
+            out.push_back({src.start, src.end, std::move(clean), true});
+            continue;
+        }
+
+        std::vector<Utf8Unit> units;
+        std::size_t pos = 0;
+        uint32_t prevCp = 0;
+        int totalClusters = 0;
+        while (pos < clean.size()) {
+            const std::size_t st = pos;
+            const uint32_t cp = decodeUtf8Unit(clean, pos);
+            const bool softBreak = (cp == ' ' || cp == 0x200B);
+            const bool attachPrev = (prevCp == 0x17D2) || isCombiningOrKhmerTail(cp);
+            const bool breakBefore = !attachPrev && (softBreak || prevCp == 0 ||
+                                                     clean[st] < 0 || !units.empty());
+            const bool clusterStart = !attachPrev;
+            if (clusterStart) ++totalClusters;
+            units.push_back({st, pos, cp, softBreak, st > 0 && breakBefore, clusterStart});
+            prevCp = cp;
+        }
+
+        if (totalClusters <= maxCharsPerCaption || units.size() <= 1) {
+            out.push_back({src.start, src.end, std::move(clean), true});
+            continue;
+        }
+
+        std::size_t uStart = 0;
+        const Time spanDur = src.end - src.start;
+        while (uStart < units.size()) {
+            // Skip leading space on continuation chunks
+            while (uStart < units.size() && units[uStart].cp == ' ') ++uStart;
+            if (uStart >= units.size()) break;
+
+            int clusters = 0;
+            std::size_t uEnd = uStart;
+            std::size_t lastSoftBreak = 0;
+            std::size_t lastClusterBreak = 0;
+            while (uEnd < units.size()) {
+                if (units[uEnd].isClusterStart) ++clusters;
+                if (uEnd > uStart) {
+                    if (units[uEnd].isSoftBreak) lastSoftBreak = uEnd;
+                    if (units[uEnd].canBreakBefore) lastClusterBreak = uEnd;
+                }
+                if (clusters > maxCharsPerCaption) break;
+                ++uEnd;
+            }
+
+            if (uEnd < units.size()) {
+                if (lastSoftBreak > uStart && lastSoftBreak >= uStart + (uEnd - uStart) / 2) {
+                    uEnd = lastSoftBreak;
+                } else if (lastClusterBreak > uStart) {
+                    uEnd = lastClusterBreak;
+                } else {
+                    // Advance past one full cluster cleanly so we never loop infinitely
+                    ++uEnd;
+                    while (uEnd < units.size() && !units[uEnd].canBreakBefore) ++uEnd;
+                }
+            }
+
+            const std::size_t b0 = units[uStart].byteStart;
+            const std::size_t b1 = units[uEnd - 1].byteEnd;
+            std::string piece = trimCrWs(clean.substr(b0, b1 - b0));
+            if (!piece.empty()) {
+                const double f0 = static_cast<double>(b0) / static_cast<double>(clean.size());
+                const double f1 = static_cast<double>(b1) / static_cast<double>(clean.size());
+                Time cStart = src.start + static_cast<Time>(std::llround(spanDur * f0));
+                Time cEnd = src.start + static_cast<Time>(std::llround(spanDur * f1));
+                if (!out.empty() && cStart < out.back().end && cStart >= src.start) {
+                    cStart = out.back().end;
+                }
+                if (cEnd <= cStart) cEnd = std::min(src.end, cStart + kSecond / 4);
+                out.push_back({cStart, cEnd, std::move(piece), true});
+            }
+            uStart = uEnd;
+        }
+    }
+    return out;
+}
+
+int applyCaptionSegments(Project& p, const std::vector<CaptionSegment>& segments,
+                         const CaptionApplyOptions& opts) {
+    std::vector<CaptionSegment> valid;
+    valid.reserve(segments.size());
+    for (const auto& s : segments) {
+        if (!s.enabled || s.end <= s.start) continue;
+        std::string txt = trimCrWs(s.text);
+        if (txt.empty()) continue;
+        valid.push_back({s.start, s.end, std::move(txt), true});
+    }
+    if (valid.empty()) return 0;
+
+    Track* tr = nullptr;
+    const std::string tName = opts.trackName.empty() ? "Auto Captions" : opts.trackName;
+    if (opts.replaceExistingTrack) {
+        for (auto& existing : p.tracks) {
+            if (existing.kind == TrackKind::Video && existing.name == tName) {
+                tr = &existing;
+                tr->clips.clear();
+                break;
+            }
+        }
+    }
+    if (!tr) {
+        const int tid = addTrack(p, TrackKind::Video);
+        tr = p.findTrack(tid);
+        if (!tr) return 0;
+        tr->name = tName;
+    }
+
+    const Time minDur = minClipDuration(p);
+    int created = 0;
+    for (const CaptionSegment& s : valid) {
+        Clip c;
+        c.id = p.newId();
+        c.isText = true;
+        c.text = opts.textStyle;
+        c.text.content = s.text;
+        c.text.fontSize = std::clamp(c.text.fontSize, 12, 240);
+        c.posY = std::clamp(opts.posY, -0.5f, 0.5f);
+        c.in = 0;
+        c.out = std::max(minDur, s.end - s.start);
+        c.start = findFreeStart(*tr, std::max<Time>(0, s.start), c.duration());
+        tr->clips.push_back(std::move(c));
+        ++created;
+    }
+    sortTrack(*tr);
+    return created;
+}
+
+std::string formatSrtTime(Time t) {
+    t = std::max<Time>(0, t);
+    const std::int64_t totalMs = t / 1000;
+    const int ms = static_cast<int>(totalMs % 1000);
+    const std::int64_t totalSec = totalMs / 1000;
+    const int sec = static_cast<int>(totalSec % 60);
+    const int min = static_cast<int>((totalSec / 60) % 60);
+    const int hr = static_cast<int>(totalSec / 3600);
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02d:%02d:%02d,%03d", hr, min, sec, ms);
+    return buf;
+}
+
+bool exportCaptionsToSrt(const std::vector<CaptionSegment>& segments, const std::string& path,
+                         std::string* error) {
+    try {
+        std::ofstream out(pathFromUtf8(path), std::ios::binary);
+        if (!out) {
+            if (error) *error = "Cannot open file for writing: " + path;
+            return false;
+        }
+        int idx = 1;
+        for (const auto& s : segments) {
+            if (!s.enabled || s.end <= s.start) continue;
+            const std::string txt = trimCrWs(s.text);
+            if (txt.empty()) continue;
+            out << idx++ << "\n"
+                << formatSrtTime(s.start) << " --> " << formatSrtTime(s.end) << "\n"
+                << txt << "\n\n";
+        }
+        if (!out.good()) {
+            if (error) *error = "Failed writing SRT file: " + path;
+            return false;
+        }
+        return true;
+    } catch (const std::exception& ex) {
+        if (error) *error = ex.what();
+        return false;
+    }
+}
+
 bool moveClip(Project& p, int clipId, int newTrackId, Time newStart) {
     ClipRef ref = findClip(p, clipId);
     if (!ref) return false;
@@ -304,12 +625,150 @@ bool moveClip(Project& p, int clipId, int newTrackId, Time newStart) {
     return true;
 }
 
+bool moveClips(Project& p, const std::vector<int>& clipIds, int primaryClipId,
+               int dstPrimaryTrackId, Time newPrimaryStart) {
+    if (clipIds.empty()) return moveClip(p, primaryClipId, dstPrimaryTrackId, newPrimaryStart);
+    if (clipIds.size() == 1) {
+        return moveClip(p, clipIds.front(), dstPrimaryTrackId, newPrimaryStart);
+    }
+
+    struct MoveItem {
+        int origTrackIdx = -1;
+        int dstTrackIdx = -1;
+        Clip clip;
+        Time dur = 0;
+    };
+    std::vector<MoveItem> items;
+    std::unordered_set<int> idSet;
+    items.reserve(clipIds.size());
+    int primaryIdx = -1;
+    Time minOrigStart = std::numeric_limits<Time>::max();
+
+    for (int cid : clipIds) {
+        if (cid == 0 || !idSet.insert(cid).second) continue;
+        for (int ti = 0; ti < static_cast<int>(p.tracks.size()); ++ti) {
+            const Track& tr = p.tracks[static_cast<std::size_t>(ti)];
+            auto it = std::find_if(tr.clips.begin(), tr.clips.end(),
+                                   [cid](const Clip& c) { return c.id == cid; });
+            if (it != tr.clips.end()) {
+                if (cid == primaryClipId) primaryIdx = static_cast<int>(items.size());
+                minOrigStart = std::min(minOrigStart, it->start);
+                items.push_back({ti, ti, *it, it->duration()});
+                break;
+            }
+        }
+    }
+    if (items.empty()) return false;
+    if (primaryIdx < 0) primaryIdx = 0;
+
+    int dstPrimaryTrackIdx = -1;
+    for (int ti = 0; ti < static_cast<int>(p.tracks.size()); ++ti) {
+        if (p.tracks[static_cast<std::size_t>(ti)].id == dstPrimaryTrackId) {
+            dstPrimaryTrackIdx = ti;
+            break;
+        }
+    }
+    const int dTrack = (dstPrimaryTrackIdx >= 0)
+                           ? (dstPrimaryTrackIdx - items[static_cast<std::size_t>(primaryIdx)].origTrackIdx)
+                           : 0;
+    if (dTrack != 0) {
+        bool allTrackValid = true;
+        const int nTracks = static_cast<int>(p.tracks.size());
+        for (auto& m : items) {
+            const int nt = m.origTrackIdx + dTrack;
+            if (nt < 0 || nt >= nTracks ||
+                !clipAcceptsTrack(p.tracks[static_cast<std::size_t>(nt)], m.clip, p)) {
+                allTrackValid = false;
+                break;
+            }
+        }
+        if (allTrackValid) {
+            for (auto& m : items) m.dstTrackIdx = m.origTrackIdx + dTrack;
+        }
+    }
+
+    const Time primaryOrigStart = items[static_cast<std::size_t>(primaryIdx)].clip.start;
+    const Time desiredDt = std::max(newPrimaryStart - primaryOrigStart, -minOrigStart);
+
+    auto canPlaceAtDelta = [&](Time candDt) -> bool {
+        if (minOrigStart + candDt < 0) return false;
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const MoveItem& m = items[i];
+            const Time ns = m.clip.start + candDt;
+            const Time ne = ns + m.dur;
+            const Track& dstTr = p.tracks[static_cast<std::size_t>(m.dstTrackIdx)];
+            for (const Clip& u : dstTr.clips) {
+                if (idSet.count(u.id)) continue;
+                if (u.start < ne && u.end() > ns) return false;
+            }
+            for (std::size_t j = 0; j < i; ++j) {
+                if (items[j].dstTrackIdx != m.dstTrackIdx) continue;
+                const Time os = items[j].clip.start + candDt;
+                const Time oe = os + items[j].dur;
+                if (os < ne && oe > ns) return false;
+            }
+        }
+        return true;
+    };
+
+    Time chosenDt = 0;
+    bool foundPlacement = false;
+    if (canPlaceAtDelta(desiredDt)) {
+        chosenDt = desiredDt;
+        foundPlacement = true;
+    } else {
+        Time bestDist = std::numeric_limits<Time>::max();
+        std::vector<Time> candidates = {0, -minOrigStart};
+        for (const MoveItem& m : items) {
+            const Time ns = m.clip.start + desiredDt;
+            const Time ne = ns + m.dur;
+            const Track& dstTr = p.tracks[static_cast<std::size_t>(m.dstTrackIdx)];
+            for (const Clip& u : dstTr.clips) {
+                if (idSet.count(u.id)) continue;
+                if (u.start < ne && u.end() > ns) {
+                    candidates.push_back(u.end() - m.clip.start);
+                    candidates.push_back(u.start - (m.clip.start + m.dur));
+                }
+            }
+        }
+        for (Time cand : candidates) {
+            if (!canPlaceAtDelta(cand)) continue;
+            const Time d = std::llabs(cand - desiredDt);
+            if (d < bestDist) {
+                bestDist = d;
+                chosenDt = cand;
+                foundPlacement = true;
+            }
+        }
+    }
+    if (!foundPlacement) return false;
+
+    bool changed = false;
+    for (const MoveItem& m : items) {
+        if (m.dstTrackIdx != m.origTrackIdx || chosenDt != 0) changed = true;
+    }
+    if (!changed) return false;
+
+    for (Track& tr : p.tracks) {
+        tr.clips.erase(
+            std::remove_if(tr.clips.begin(), tr.clips.end(),
+                           [&](const Clip& c) { return idSet.count(c.id) > 0; }),
+            tr.clips.end());
+    }
+    for (MoveItem& m : items) {
+        m.clip.start += chosenDt;
+        p.tracks[static_cast<std::size_t>(m.dstTrackIdx)].clips.push_back(std::move(m.clip));
+    }
+    for (Track& tr : p.tracks) sortTrack(tr);
+    return true;
+}
+
 bool trimLeft(Project& p, int clipId, Time newStart) {
     ClipRef ref = findClip(p, clipId);
     if (!ref) return false;
     Clip& c = *ref.clip;
-    const MediaAsset* asset = c.isText ? nullptr : p.findAsset(c.assetId);
-    if (!c.isText && !asset) return false;
+    const MediaAsset* asset = isSyntheticOverlay(c) ? nullptr : p.findAsset(c.assetId);
+    if (!isSyntheticOverlay(c) && !asset) return false;
 
     const bool elastic = isElasticClip(c, asset);
     const Time oldEnd = c.end();
@@ -344,8 +803,8 @@ bool trimRight(Project& p, int clipId, Time newEnd) {
     ClipRef ref = findClip(p, clipId);
     if (!ref) return false;
     Clip& c = *ref.clip;
-    const MediaAsset* asset = c.isText ? nullptr : p.findAsset(c.assetId);
-    if (!c.isText && !asset) return false;
+    const MediaAsset* asset = isSyntheticOverlay(c) ? nullptr : p.findAsset(c.assetId);
+    if (!isSyntheticOverlay(c) && !asset) return false;
 
     const bool elastic = isElasticClip(c, asset);
     const double sp = std::clamp(static_cast<double>(c.speed), 0.25, 4.0);
@@ -400,7 +859,7 @@ int splitClip(Project& p, int clipId, Time t) {
     const Time minDur = minClipDuration(p);
     if (t < c.start + minDur || t > c.end() - minDur) return 0;
 
-    const MediaAsset* asset = c.isText ? nullptr : p.findAsset(c.assetId);
+    const MediaAsset* asset = isSyntheticOverlay(c) ? nullptr : p.findAsset(c.assetId);
     const bool elastic = isElasticClip(c, asset);
     const Time leftTimeline = t - c.start;
     const Time rightTimeline = c.end() - t;
@@ -456,6 +915,19 @@ std::vector<int> splitAt(Project& p, Time t, int preferredClipId) {
     return created;
 }
 
+std::vector<int> splitSelectedAt(Project& p, Time t, const std::vector<int>& selectedIds,
+                                 int preferredClipId) {
+    if (selectedIds.size() <= 1) return splitAt(p, t, preferredClipId);
+    std::vector<int> created;
+    for (int cid : selectedIds) {
+        if (ClipRef ref = findClip(p, cid); ref && ref.clip->contains(t)) {
+            if (int n = splitClip(p, cid, t)) created.push_back(n);
+        }
+    }
+    if (!created.empty()) return created;
+    return splitAt(p, t, preferredClipId);
+}
+
 int extractAudio(Project& p, int videoClipId) {
     ClipRef ref = findClip(p, videoClipId);
     if (!ref || ref.track->kind != TrackKind::Video) return 0;
@@ -482,6 +954,7 @@ int extractAudio(Project& p, int videoClipId) {
     audioClip.id = p.newId();
     audioClip.muted = false;
     audioClip.isText = false;
+    audioClip.isShape = false;
     audioClip.start = findFreeStart(*targetAudio, srcClip.start, srcClip.duration());
     const int newId = audioClip.id;
     targetAudio->clips.push_back(std::move(audioClip));
@@ -518,6 +991,45 @@ int duplicateClip(Project& p, int clipId) {
     return pasteClip(p, copy, ref.track->id, copy.end());
 }
 
+std::vector<int> pasteClips(Project& p, const std::vector<Clip>& srcClips,
+                            const std::vector<int>& preferredTrackIds, Time targetStart) {
+    std::vector<int> created;
+    if (srcClips.empty()) return created;
+    Time minStart = std::numeric_limits<Time>::max();
+    for (const Clip& c : srcClips) minStart = std::min(minStart, c.start);
+    const Time baseTarget = std::max<Time>(0, targetStart);
+
+    for (std::size_t i = 0; i < srcClips.size(); ++i) {
+        const int tid = i < preferredTrackIds.size() ? preferredTrackIds[i] : 0;
+        const Time tPos = std::max<Time>(0, baseTarget + (srcClips[i].start - minStart));
+        if (const int nid = pasteClip(p, srcClips[i], tid, tPos); nid != 0) {
+            created.push_back(nid);
+        }
+    }
+    return created;
+}
+
+std::vector<int> duplicateClips(Project& p, const std::vector<int>& clipIds) {
+    std::vector<Clip> copies;
+    std::vector<int> trackIds;
+    std::unordered_set<int> seen;
+    Time maxEnd = 0;
+    for (int cid : clipIds) {
+        if (cid == 0 || !seen.insert(cid).second) continue;
+        if (ClipRef ref = findClip(p, cid)) {
+            maxEnd = std::max(maxEnd, ref.clip->end());
+            copies.push_back(*ref.clip);
+            trackIds.push_back(ref.track->id);
+        }
+    }
+    if (copies.empty()) return {};
+    if (copies.size() == 1) {
+        const int id = duplicateClip(p, copies.front().id);
+        return id != 0 ? std::vector<int>{id} : std::vector<int>{};
+    }
+    return pasteClips(p, copies, trackIds, maxEnd);
+}
+
 bool deleteClip(Project& p, int clipId) {
     for (auto& t : p.tracks) {
         auto it = std::find_if(t.clips.begin(), t.clips.end(),
@@ -528,6 +1040,20 @@ bool deleteClip(Project& p, int clipId) {
         }
     }
     return false;
+}
+
+int deleteClips(Project& p, const std::vector<int>& clipIds) {
+    if (clipIds.empty()) return 0;
+    std::unordered_set<int> idSet(clipIds.begin(), clipIds.end());
+    int removed = 0;
+    for (Track& t : p.tracks) {
+        const std::size_t before = t.clips.size();
+        t.clips.erase(std::remove_if(t.clips.begin(), t.clips.end(),
+                                     [&](const Clip& c) { return idSet.count(c.id) > 0; }),
+                      t.clips.end());
+        removed += static_cast<int>(before - t.clips.size());
+    }
+    return removed;
 }
 
 bool rippleDeleteClip(Project& p, int clipId) {
@@ -548,8 +1074,36 @@ bool rippleDeleteClip(Project& p, int clipId) {
     return false;
 }
 
-Time snapTime(const Project& p, Time t, Time threshold, Time playhead, int ignoreClipId,
-              bool* snapped) {
+int rippleDeleteClips(Project& p, const std::vector<int>& clipIds) {
+    if (clipIds.empty()) return 0;
+    std::unordered_set<int> idSet(clipIds.begin(), clipIds.end());
+    int removed = 0;
+    for (Track& t : p.tracks) {
+        std::vector<int> idsDesc;
+        for (auto it = t.clips.rbegin(); it != t.clips.rend(); ++it) {
+            if (idSet.count(it->id) > 0) idsDesc.push_back(it->id);
+        }
+        for (int cid : idsDesc) {
+            auto it = std::find_if(t.clips.begin(), t.clips.end(),
+                                   [cid](const Clip& c) { return c.id == cid; });
+            if (it != t.clips.end()) {
+                const Time removedEnd = it->end();
+                const Time shift = it->duration();
+                t.clips.erase(it);
+                for (Clip& c : t.clips) {
+                    if (c.start >= removedEnd) c.start = std::max<Time>(0, c.start - shift);
+                }
+                ++removed;
+            }
+        }
+        sortTrack(t);
+    }
+    return removed;
+}
+
+Time snapTimeIgnoring(const Project& p, Time t, Time threshold, Time playhead,
+                      const std::vector<int>& ignoreClipIds, bool* snapped) {
+    std::unordered_set<int> ignoreSet(ignoreClipIds.begin(), ignoreClipIds.end());
     Time best = t;
     Time bestDist = threshold + 1;
     auto consider = [&](Time candidate) {
@@ -563,7 +1117,7 @@ Time snapTime(const Project& p, Time t, Time threshold, Time playhead, int ignor
     consider(playhead);
     for (const auto& tr : p.tracks)
         for (const auto& c : tr.clips) {
-            if (c.id == ignoreClipId) continue;
+            if (ignoreSet.count(c.id) > 0) continue;
             consider(c.start);
             consider(c.end());
         }
@@ -571,17 +1125,26 @@ Time snapTime(const Project& p, Time t, Time threshold, Time playhead, int ignor
     return best;
 }
 
-Time snapClipMove(const Project& p, Time desiredStart, Time clipDuration, Time threshold,
-                  Time playhead, int ignoreClipId, Time* outSnapLine) {
+Time snapTime(const Project& p, Time t, Time threshold, Time playhead, int ignoreClipId,
+              bool* snapped) {
+    if (ignoreClipId != 0)
+        return snapTimeIgnoring(p, t, threshold, playhead, std::vector<int>{ignoreClipId}, snapped);
+    return snapTimeIgnoring(p, t, threshold, playhead, {}, snapped);
+}
+
+Time snapClipMoveIgnoring(const Project& p, Time desiredStart, Time clipDuration, Time threshold,
+                          Time playhead, const std::vector<int>& ignoreClipIds,
+                          Time* outSnapLine) {
     if (threshold <= 0) {
         if (outSnapLine) *outSnapLine = -1;
         return std::max<Time>(0, desiredStart);
     }
     bool snappedLeft = false;
     bool snappedRight = false;
-    const Time leftSnap = snapTime(p, desiredStart, threshold, playhead, ignoreClipId, &snappedLeft);
-    const Time rightSnap =
-        snapTime(p, desiredStart + clipDuration, threshold, playhead, ignoreClipId, &snappedRight);
+    const Time leftSnap =
+        snapTimeIgnoring(p, desiredStart, threshold, playhead, ignoreClipIds, &snappedLeft);
+    const Time rightSnap = snapTimeIgnoring(p, desiredStart + clipDuration, threshold, playhead,
+                                            ignoreClipIds, &snappedRight);
 
     const Time dLeft = snappedLeft ? std::llabs(leftSnap - desiredStart) : threshold + 1;
     const Time dRight =
@@ -597,6 +1160,14 @@ Time snapClipMove(const Project& p, Time desiredStart, Time clipDuration, Time t
     }
     if (outSnapLine) *outSnapLine = -1;
     return std::max<Time>(0, desiredStart);
+}
+
+Time snapClipMove(const Project& p, Time desiredStart, Time clipDuration, Time threshold,
+                  Time playhead, int ignoreClipId, Time* outSnapLine) {
+    if (ignoreClipId != 0)
+        return snapClipMoveIgnoring(p, desiredStart, clipDuration, threshold, playhead,
+                                    std::vector<int>{ignoreClipId}, outSnapLine);
+    return snapClipMoveIgnoring(p, desiredStart, clipDuration, threshold, playhead, {}, outSnapLine);
 }
 
 int addTrack(Project& p, TrackKind kind) {
@@ -651,9 +1222,10 @@ bool removeAsset(Project& p, int assetId) {
                            [&](const MediaAsset& a) { return a.id == assetId; });
     if (it == p.assets.end()) return false;
     for (auto& t : p.tracks)
-        t.clips.erase(std::remove_if(t.clips.begin(), t.clips.end(),
-                                     [&](const Clip& c) { return !c.isText && c.assetId == assetId; }),
-                      t.clips.end());
+        t.clips.erase(
+            std::remove_if(t.clips.begin(), t.clips.end(),
+                           [&](const Clip& c) { return !isSyntheticOverlay(c) && c.assetId == assetId; }),
+            t.clips.end());
     p.assets.erase(it);
     return true;
 }
